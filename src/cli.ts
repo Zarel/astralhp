@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { build, dev } from "./index.js";
+import { build, buildAll, dev } from "./astro-process.js";
 import { init } from "./init.js";
 import { RemoteManager, serve } from "./manager.js";
 import { Webroot } from "./webroot.js";
@@ -63,8 +63,8 @@ async function main(argv: string[]) {
 			break;
 		}
 		case "build": {
-			const webroots = directory === undefined ? await Webroot.requireAll() : [await Webroot.resolve(directory)];
-			for (const webroot of webroots) await build(webroot);
+			if (directory === undefined) await buildAll(await Webroot.requireAll());
+			else await build(await Webroot.resolve(directory));
 			break;
 		}
 		case "serve": {

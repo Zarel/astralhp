@@ -1,5 +1,6 @@
 import type * as astro from "astro";
 import fs from "node:fs";
+import path from "node:path";
 import type * as vite from "vite";
 import { contentType } from "./mime.js";
 import type { Webroot } from "./webroot.js";
@@ -47,6 +48,12 @@ export function staticFiles(webroot: Webroot, endpoints: readonly RegExp[] = [])
 				if (lookup.kind !== "file") return next();
 				const { filename } = lookup;
 
+				if (
+					lookup.from === "dist" && !filename.endsWith(".map") && (
+						filename.startsWith(path.join(webroot.caches, "dev-shared") + path.sep) ||
+						fs.existsSync(path.join(webroot.caches, "dev-shared", path.relative(webroot.dist, filename)))
+					)
+				) response.setHeader("Access-Control-Allow-Origin", "*");
 				response.statusCode = 200;
 				response.setHeader("Content-Type", isTypeScript ? "text/plain; charset=utf-8" : contentType(filename));
 				response.setHeader("Cache-Control", "no-cache");

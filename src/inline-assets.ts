@@ -4,7 +4,10 @@ import MagicString from "magic-string";
 
 // Inline assets resolve URLs against their original asset location, not the page.
 function assetURL(value: string, pathname: string): string {
-	if (/^(?:[a-z][a-z\d+.-]*:|\/|#)/i.test(value) || !value) return value;
+	if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(value) || !value) return value;
+	if (pathname.startsWith("//")) return new URL(value, "https:" + pathname).href.slice("https:".length);
+	if (/^https?:/i.test(pathname)) return new URL(value, pathname).href;
+	if (value.startsWith("/")) return value;
 	const url = new URL(value, `https://astralhp.invalid${pathname}`);
 	return url.pathname + url.search + url.hash;
 }

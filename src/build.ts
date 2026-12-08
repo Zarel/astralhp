@@ -3,8 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { generateApacheConfig } from "./apache.js";
 import type { AstralHPResolvedRoutes } from "./astro-integration.js";
-import type { AssetBundles } from "./bundles.js";
-import type { ES3Scripts } from "./es3.js";
 import type { Webroot } from "./webroot.js";
 
 type DistPaths = Pick<
@@ -53,13 +51,10 @@ export function publishDist(paths: DistPaths): void {
 	removeDirectory(paths.previousDist);
 }
 
-export async function buildSite(
+export async function prepareSite(
 	webroot: Webroot,
 	config: astro.AstroInlineConfig,
-	resolvedRoutes: () => AstralHPResolvedRoutes | undefined,
-	es3: ES3Scripts,
-	bundles: AssetBundles,
-): Promise<string> {
+): Promise<void> {
 	process.env.ASTRO_TELEMETRY_DISABLED ||= "1";
 	const { build } = await import("astro");
 	if (!fs.existsSync(webroot.dist) && fs.existsSync(webroot.previousDist)) {
@@ -82,8 +77,6 @@ export async function buildSite(
 	} finally {
 		if (cleanupFallback) removeEmptyDirectory(fallbackAstro);
 	}
-	await bundles.writeTo(webroot.nextDist);
-	await es3.writeTo(webroot.nextDist);
 
 	if (webroot.config.adapter === "apache-cgi") {
 		const server = path.join(webroot.nextDist, ".server");
@@ -97,11 +90,9 @@ export async function buildSite(
 			fs.writeFileSync(path.join(server, `${name}.mjs`), code, { mode: name === "cgi" ? 0o755 : 0o644 });
 		}
 	}
+}
+
+export function publishSite(webroot: Webroot, resolved: AstralHPResolvedRoutes): void {
 	publishDist(webroot);
-	if (webroot.config.adapter !== "node") {
-		const resolved = resolvedRoutes();
-		if (!resolved) throw new Error("Astro did not resolve the AstralHP routes");
-		console.log(generateApacheConfig(webroot, resolved));
-	}
-	return webroot.dist;
+	if (webroot.config.adapter !== "node") console.log(generateApacheConfig(webroot, resolved));
 }

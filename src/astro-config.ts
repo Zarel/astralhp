@@ -151,6 +151,7 @@ export function astroConfig(
 			},
 			define: {
 				"import.meta.env.ASTRALHP_WEBROOT": JSON.stringify(config.webroot),
+				"import.meta.env.ASTRALHP_URL_PATHS": JSON.stringify(config.urlPaths),
 			},
 			plugins: [
 				nativeAssetsPlugin(webroot),

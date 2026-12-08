@@ -1,7 +1,6 @@
 ---
 import type { HTMLAttributes } from "astro/types";
-import { cachebust } from "../cachebuster.js";
-import { Webroot } from "../webroot.js";
+import { assetWebroot, cachebust } from "../cachebuster.js";
 
 type Props = Omit<HTMLAttributes<"link">, "href" | "rel"> & {
 	src: string;
@@ -26,7 +25,7 @@ if (inline && __astralhpContent === undefined) {
 	);
 }
 const href = inline ? undefined : __astralhpHref ?? cachebust(
-	new Webroot({ webroot: import.meta.env.ASTRALHP_WEBROOT }),
+	assetWebroot(),
 	src,
 	Astro.url,
 );

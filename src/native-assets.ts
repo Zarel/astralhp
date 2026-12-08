@@ -25,7 +25,7 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 				let namespace = "AstralHPAssets";
 				while (code.includes(namespace)) namespace += "_";
 				let needsImport = false;
-				function useComponent(node: AstroNode, name: "CSS" | "JS" | "ES3", props = "") {
+				function useComponent(node: AstroNode, name: "CSS" | "JS" | "ES3" | "CachebustScript", props = "") {
 					const open = node.openingElement;
 					needsImport = true;
 					output.overwrite(offset(open.name.start), offset(open.name.end), namespace + "." + name);
@@ -46,7 +46,9 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 						useComponent(node, "CSS");
 						continue;
 					}
-					const modes = attrs.filter(a => ["min", "raw", "es3"].includes(a.name?.name?.toLowerCase()));
+					const modes = attrs.filter(a =>
+						["min", "raw", "es3", "cachebust-only"].includes(a.name?.name?.toLowerCase())
+					);
 					const marker = modes[0];
 					if (!marker) continue;
 					const mode = marker.name.name.toLowerCase();
@@ -66,6 +68,11 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 						throw new Error(id + ": conflicting script mode and type or Astro directive");
 					}
 					if (src && body.trim()) throw new Error(id + ": a script cannot have both src and a body");
+					if (mode === "cachebust-only") {
+						if (!src) throw new Error(id + ": cachebust-only requires a script src");
+						useComponent(node, "CachebustScript");
+						continue;
+					}
 					if (mode === "es3" && type?.value?.value === "module") {
 						throw new Error(id + ": ES3 scripts are classic scripts");
 					}

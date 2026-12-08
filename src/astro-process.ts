@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { LoadedWebrootConfig } from "./config-loader.js";
 import type { DevServerOptions } from "./dev-server.js";
 import type { LiveServerOptions } from "./live-server.js";
+import { canonicalPath } from "./utils.js";
 import { Webroot } from "./webroot.js";
 
 export interface WorkerRequest {
@@ -142,18 +143,55 @@ function run(
 	}, cwd ?? (operation === "start" ? Webroot.workerDirectory(roots) : undefined));
 }
 
-export async function build(webroot: Webroot): Promise<string> {
-	const worker = run("build", webroot);
-	const result = await worker.waitUntilReady();
+/** Webroots that share bundle output must finish collecting entries before any dist is published. */
+function linkedWebroots(first: Webroot, sites: readonly Webroot[]): Webroot[] {
+	const group = new Set([first]);
+	const directories = (site: Webroot) => Object.values(site.config.urlPaths).map(canonicalPath);
+	for (const site of group) {
+		for (const other of sites) {
+			if (site.configFile !== other.configFile || group.has(other)) continue;
+			if (
+				directories(site).includes(canonicalPath(other.config.webroot)) ||
+				directories(other).includes(canonicalPath(site.config.webroot))
+			) group.add(other);
+		}
+	}
+	return [...group];
+}
+
+async function selectedGroup(site: Webroot): Promise<Webroot[]> {
+	if (!site.configFile || !site.isolatedCache && !Object.keys(site.config.urlPaths).length) return [site];
+	const others = (await Webroot.requireAll(site.projectDir)).filter(other =>
+		other.config.webroot !== site.config.webroot
+	);
+	return linkedWebroots(site, others);
+}
+
+async function buildGroup(sites: Webroot[]): Promise<void> {
+	const worker = run("build", sites);
+	await worker.waitUntilReady();
 	await worker.finished;
-	return String(result);
+}
+
+export async function buildAll(sites: Webroot[]): Promise<void> {
+	const remaining = new Set(sites);
+	for (const site of remaining) {
+		const group = linkedWebroots(site, [...remaining]);
+		await buildGroup(group);
+		for (const built of group) remaining.delete(built);
+	}
+}
+
+export async function build(webroot: Webroot): Promise<string> {
+	await buildGroup(await selectedGroup(webroot));
+	return webroot.dist;
 }
 
 export async function dev(
 	webroot: Webroot,
 	options: DevServerOptions = {},
 ): Promise<AstralHPProcess> {
-	const worker = run("dev", webroot, options);
+	const worker = run("dev", await selectedGroup(webroot), options);
 	await worker.waitUntilReady();
 	return worker;
 }

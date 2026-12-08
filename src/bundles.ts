@@ -10,7 +10,7 @@ import { assetReferences } from "./asset-references.js";
 import { es3OutputPath } from "./es3-compiler.js";
 import type { ES3Scripts } from "./es3.js";
 import { inlineCSS, inlineJS } from "./inline-assets.js";
-import { contentHash, publicURL } from "./utils.js";
+import { canonicalPath, contentHash, publicURL } from "./utils.js";
 import type { Webroot } from "./webroot.js";
 
 // Resolve the toolchain from Astro, including when it has a nested Vite install.
@@ -26,15 +26,23 @@ interface Bundle {
 }
 
 export class AssetBundles {
-	private readonly webroot: Webroot;
-	private readonly es3: ES3Scripts;
+	readonly webroot: Webroot;
+	readonly es3: ES3Scripts;
+	private readonly project: Map<string, AssetBundles>;
+	private readonly sharedSources = new Set<string>();
 	private readonly bundles = new Map<string, Promise<Bundle>>();
 	private readonly bodies = new Map<string, string>();
 	private readonly owners = new Map<string, string>();
 
-	constructor(webroot: Webroot, es3: ES3Scripts) {
+	constructor(webroot: Webroot, es3: ES3Scripts, project: Map<string, AssetBundles> = new Map()) {
+		this.project = project;
+		project.set(canonicalPath(webroot.config.webroot), this);
 		this.es3 = es3;
 		this.webroot = webroot;
+	}
+
+	get sharesAssets(): boolean {
+		return this.sharedSources.size > 0;
 	}
 
 	private bundle(source: string): Promise<Bundle> {
@@ -62,7 +70,7 @@ export class AssetBundles {
 		const body = this.bodies.get(source);
 		const entry = body !== undefined ?
 			`_scripts/${contentHash(path.relative(this.webroot.projectDir, source))}.min.js` :
-			path.relative(this.webroot.config.webroot, source)
+			path.relative(canonicalPath(this.webroot.config.webroot), source)
 				.replace(/\.scss$/, ".css")
 				.replace(/\.(?:[cm]?js|jsx|tsx?)$/, ".min.js");
 		const owner = this.owners.get(entry);
@@ -171,14 +179,16 @@ export class AssetBundles {
 		};
 	}
 
-	async writeTo(dist: string): Promise<void> {
+	async writeTo(dist: string, sharedOnly = false): Promise<void> {
 		const es3Outputs = new Set(
 			[...this.es3.sources].map(source =>
 				path.relative(dist, es3OutputPath(this.webroot.config.webroot, dist, source))
 			),
 		);
 		const files = new Map<string, string | Uint8Array>();
-		for (const pending of this.bundles.values()) {
+		const shared = new Set<string>();
+		for (const [source, pending] of this.bundles) {
+			if (sharedOnly && !this.sharedSources.has(source)) continue;
 			for (const [filename, contents] of (await pending).files) {
 				if (es3Outputs.has(filename)) throw new Error(`JS and ES3 both produce ${filename}`);
 				const previous = files.get(filename);
@@ -186,13 +196,58 @@ export class AssetBundles {
 					throw new Error(`JS output collision: ${filename}`);
 				}
 				files.set(filename, contents);
+				if (this.sharedSources.has(source) && !filename.endsWith(".map")) shared.add(filename);
 			}
 		}
 		for (const [filename, contents] of files) {
 			const destination = path.join(dist, filename);
 			fs.mkdirSync(path.dirname(destination), { recursive: true });
-			fs.writeFileSync(destination, contents);
+			if (sharedOnly) {
+				const temp = destination + "." + process.pid + ".tmp";
+				fs.writeFileSync(temp, contents);
+				fs.renameSync(temp, destination);
+			} else {
+				fs.writeFileSync(destination, contents);
+			}
 		}
+		if (!shared.size || sharedOnly) return;
+		fs.writeFileSync(path.join(dist, ".shared-assets.json"), JSON.stringify([...shared]));
+		if (this.webroot.config.adapter !== "node") {
+			for (const [directory, names] of Map.groupBy(shared, file => path.dirname(file))) {
+				const rules = names.map(file => {
+					const name = path.basename(file).replace(
+						/[^a-zA-Z0-9_-]/gu,
+						char => "\\x{" + char.codePointAt(0)!.toString(16) + "}",
+					);
+					return `<FilesMatch "^${name}$">\n    Header set Access-Control-Allow-Origin "*"\n</FilesMatch>\n`;
+				});
+				fs.writeFileSync(path.join(dist, directory, ".htaccess"), rules.join(""));
+			}
+		}
+	}
+
+	private async writeDevAssets(): Promise<void> {
+		for (const owner of this.project.values()) {
+			if (owner === this) await owner.writeTo(owner.webroot.dist);
+			if (owner.sharedSources.size) await owner.writeTo(path.join(owner.webroot.caches, "dev-shared"), true);
+		}
+	}
+
+	private async refresh(filename: string): Promise<boolean> {
+		let changed = false;
+		for (const [source, pending] of [...this.bundles]) {
+			if (!(await pending).dependencies.has(filename)) continue;
+			this.bundles.delete(source);
+			try {
+				await this.bundle(source);
+			} catch (error) {
+				// Keep the previous dependency graph so edits can repair a failed build.
+				this.bundles.set(source, pending);
+				throw error;
+			}
+			changed = true;
+		}
+		return changed;
 	}
 
 	plugin(): vite.Plugin {
@@ -203,28 +258,18 @@ export class AssetBundles {
 			enforce: "pre",
 			configureServer: devServer => {
 				server = devServer;
+				for (const { webroot } of this.project.values()) {
+					if (webroot.sharedDist) server.config.server.fs.allow.push(webroot.sharedDist);
+				}
 				server.watcher.on("all", (event, filename) => {
 					if (!["add", "change", "unlink"].includes(event) || filename.includes(`${path.sep}.caches${path.sep}`)) {
 						return;
 					}
 					queue = queue.then(async () => {
 						if (event === "unlink" && filename.endsWith(".astro")) this.forgetRemovedBodies(filename);
-						let changed = false;
-						for (const [source, pending] of [...this.bundles]) {
-							if (!(await pending).dependencies.has(filename)) continue;
-							this.bundles.delete(source);
-							try {
-								await this.bundle(source);
-							} catch (error) {
-								// Keep watching the last successful dependency graph so a
-								// syntax error can be repaired without restarting dev.
-								this.bundles.set(source, pending);
-								throw error;
-							}
-							changed = true;
-						}
-						if (!changed) return;
-						await this.writeTo(this.webroot.dist);
+						const changed = await Promise.all([...this.project.values()].map(owner => owner.refresh(filename)));
+						if (!changed.includes(true)) return;
+						await this.writeDevAssets();
 						for (const environment of Object.values(server!.environments)) environment.moduleGraph.invalidateAll();
 						server!.ws.send({ type: "full-reload", path: "*" });
 					}).catch(error => {
@@ -239,25 +284,42 @@ export class AssetBundles {
 					if (!id.endsWith(".astro")) return;
 					const scripts = assetReferences(this.webroot, id, code, "JS").assets;
 					const styles = assetReferences(this.webroot, id, code, "CSS").assets;
+					const cachebusted = assetReferences(this.webroot, id, code, "CachebustScript").assets;
 					if (server) this.forgetRemovedBodies(id, new Set(scripts.map(reference => reference.source)));
-					if (!scripts.length && !styles.length) return;
+					if (!scripts.length && !styles.length && !cachebusted.length) return;
 					await queue;
 					const output = new MagicString(code);
+					for (const reference of cachebusted) {
+						output.overwrite(reference.start, reference.end, `{${JSON.stringify(reference.pathname)}}`);
+					}
 					for (const reference of scripts) {
 						if (reference.body !== undefined && this.bodies.get(reference.source) !== reference.body) {
 							this.bodies.set(reference.source, reference.body);
 							this.bundles.delete(reference.source);
 						}
-						const bundle = await this.bundle(reference.source);
-						const src = `{${JSON.stringify(bundle.src)}}`;
+						const owner = reference.mapping ? this.project.get(canonicalPath(reference.mapping.directory)) : this;
+						if (!owner) {
+							throw new Error(
+								`${id}: <script min> urlPaths must map ${reference.pathname} to a configured webroot`,
+							);
+						}
+						if (reference.mapping) owner.sharedSources.add(reference.source);
+						const bundle = await owner.bundle(reference.source);
+						let prefix = reference.mapping?.publicPrefix.slice(0, -1) ?? "";
+						if (reference.mapping && owner.webroot.sharedDist) {
+							prefix = "/@fs" + pathToFileURL(owner.webroot.sharedDist).pathname;
+						}
+						const src = `{${JSON.stringify(prefix + bundle.src)}}`;
 						output.overwrite(reference.start, reference.end, reference.body === undefined ? src : "src=" + src);
-						output.appendLeft(reference.insert, ` __astralhpStyles={${JSON.stringify(bundle.styles)}}`);
+						output.appendLeft(
+							reference.insert, ` __astralhpStyles={${JSON.stringify(bundle.styles.map(href => prefix + href))}}`,
+						);
 						if (reference.mayInline) {
-							const pathname = bundle.src.split("?")[0]!;
+							const pathname = prefix + bundle.src.split("?")[0]!;
 							const content = inlineJS(bundle.content, pathname);
 							const inlineStyles = bundle.styles.map(href => {
 								const css = bundle.files.get(decodeURIComponent(href.slice(1)).split("/").join(path.sep))!;
-								return inlineCSS(Buffer.from(css).toString(), href);
+								return inlineCSS(Buffer.from(css).toString(), prefix + href);
 							});
 							output.appendLeft(
 								reference.insert,
@@ -270,6 +332,7 @@ export class AssetBundles {
 					}
 					for (const reference of styles) {
 						output.overwrite(reference.start, reference.end, `{${JSON.stringify(reference.pathname)}}`);
+						if (/^(?:https?:)?\/\//i.test(reference.pathname)) continue;
 						if (reference.source.endsWith(".scss") || reference.mayInline) {
 							const bundle = await this.bundle(reference.source);
 							output.appendLeft(reference.insert, ` __astralhpHref={${JSON.stringify(bundle.src)}}`);
@@ -287,7 +350,7 @@ export class AssetBundles {
 							this.owners.set(entry, reference.source);
 						}
 					}
-					if (server) await this.writeTo(this.webroot.dist);
+					if (server) await this.writeDevAssets();
 					return {
 						code: output.toString(),
 						map: output.generateMap({ hires: true, source: id, includeContent: true }).toString(),

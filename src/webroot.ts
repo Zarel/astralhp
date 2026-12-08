@@ -32,7 +32,9 @@ export class Webroot {
 	readonly config: Readonly<Required<WebrootConfig>>;
 	readonly projectDir: string;
 	readonly configFile: string | null;
+	private readonly urlPaths: { prefix: URL; anyProtocol: boolean; directory: string }[];
 	readonly caches: string;
+	readonly sharedDist?: string;
 	readonly projectCaches: string;
 	readonly isolatedCache: boolean;
 	readonly astroCache: string;
@@ -58,6 +60,18 @@ export class Webroot {
 		}
 		this.projectDir = findProjectDir(resolved.webroot, this.configFile);
 		if (resolved.markdownLayout) resolved.markdownLayout = path.resolve(this.projectDir, resolved.markdownLayout);
+		resolved.urlPaths = Object.fromEntries(
+			Object.entries(resolved.urlPaths).map(([prefix, dir]) => [
+				prefix, path.resolve(this.projectDir, dir),
+			]),
+		);
+		this.urlPaths = Object.entries(resolved.urlPaths).map(([key, directory]) => {
+			const prefix = new URL(key, "https://astralhp.local");
+			if (!prefix.pathname.endsWith("/")) prefix.pathname += "/";
+			return { prefix, anyProtocol: key.startsWith("//"), directory };
+		}).sort((a, b) =>
+			b.prefix.pathname.length - a.prefix.pathname.length || Number(a.anyProtocol) - Number(b.anyProtocol)
+		);
 		this.config = resolved;
 		this.caches = path.join(this.config.webroot, ".caches");
 		this.isolatedCache = isolatedCache;
@@ -182,11 +196,27 @@ export class Webroot {
 		return path && this.webrootFile(path.parts);
 	}
 
-	private distFile(parts: string[]): string | null {
+	/** Resolve a public asset on another host against its configured directory. */
+	mappedAsset(source: string): { filename: string; directory: string; publicPrefix: string } | null {
+		const url = URL.parse(source, "https://astralhp.local");
+		if (!url || url.username || url.password || !["http:", "https:"].includes(url.protocol)) return null;
+		for (const { prefix, anyProtocol, directory } of this.urlPaths) {
+			if (url.host !== prefix.host || !url.pathname.startsWith(prefix.pathname)) continue;
+			if (!anyProtocol && (source.startsWith("//") || url.protocol !== prefix.protocol)) continue;
+			url.pathname = "/" + url.pathname.slice(prefix.pathname.length);
+			const relative = requestPolicy.parsePath(url);
+			const filename = relative && this.findFile(directory, [relative.parts]);
+			const origin = source.startsWith("//") ? "//" + url.host : url.origin;
+			return filename ? { filename, directory, publicPrefix: origin + prefix.pathname } : null;
+		}
+		return null;
+	}
+
+	protected distFile(parts: string[], directory: string = this.dist): string | null {
 		const name = parts.at(-1);
-		if (!name) return this.findFile(this.dist, [["index"], ["index.html"]]);
-		if (path.extname(name)) return this.findFile(this.dist, [parts]);
-		return this.findFile(this.dist, [parts, [...parts.slice(0, -1), name + ".html"], [...parts, "index.html"]]);
+		if (!name) return this.findFile(directory, [["index"], ["index.html"]]);
+		if (path.extname(name)) return this.findFile(directory, [parts]);
+		return this.findFile(directory, [parts, [...parts.slice(0, -1), name + ".html"], [...parts, "index.html"]]);
 	}
 
 	lookup(requestUrl: string | URL | undefined, { dist = true }: { dist?: boolean } = {}): Lookup {
@@ -212,4 +242,9 @@ export class Webroot {
 
 export class DevWebroot extends Webroot {
 	override readonly dist: string = path.join(this.caches, "dev-dist");
+	override readonly sharedDist: string = path.join(this.caches, "dev-shared");
+
+	protected override distFile(parts: string[]): string | null {
+		return super.distFile(parts) ?? super.distFile(parts, this.sharedDist);
+	}
 }

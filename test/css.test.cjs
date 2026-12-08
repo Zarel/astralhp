@@ -119,6 +119,45 @@ test("CSS keeps plain files intact and compiles SCSS for prerendered and dynamic
 	}
 });
 
+test("cachebust-only scripts and plain styles resolve mapped URLs and track changes on live pages", async t => {
+	const original = fixture(t);
+	const directory = path.join(original.projectDir, "assets");
+	fs.mkdirSync(directory);
+	const urlPaths = { "//assets.test/": "unused", "//assets.test/shared/": "assets" };
+	const site = new Webroot({ ...original.config, urlPaths }, original.configFile);
+	const script = path.join(directory, "app.js");
+	const css = path.join(directory, "site.css");
+	fs.writeFileSync(script, "var app = 1;");
+	fs.writeFileSync(css, "body {}");
+	const tags = `
+<script cachebust-only defer nomodule src="//assets.test/shared/app.js"></script>
+<style src="https://assets.test/shared/site.css" media="print"></style>
+<script cachebust-only src="../app.js"></script>`;
+	fs.writeFileSync(path.join(site.config.webroot, "app.js"), "var local = true;");
+	fs.writeFileSync(path.join(site.config.webroot, "nested/assets.astro"), tags);
+	fs.writeFileSync(
+		path.join(site.config.webroot, "nested/live.astro"), "---\nexport const prerender = false;\n---\n" + tags,
+	);
+	await build(site);
+	const html = fs.readFileSync(path.join(site.dist, "nested/assets.html"), "utf8");
+	assert.match(html, /<script defer nomodule src="\/\/assets\.test\/shared\/app\.js\?v=[a-f0-9]{16}"><\/script>/);
+	assert.match(html, /href="https:\/\/assets\.test\/shared\/site\.css\?v=[a-f0-9]{16}"/);
+	assert.match(html, /src="\/app\.js\?v=[a-f0-9]{16}"/);
+	const server = new AstralHPServer([site], { port: 0 });
+	await server.listen();
+	t.after(() => server.close());
+	const url = `http://127.0.0.1:${server.server.address().port}/nested/live`;
+	const live = await (await fetch(url)).text();
+	for (const asset of html.matchAll(/(?:src|href)="([^"]+\?v=[a-f0-9]+)"/g)) assert(live.includes(asset[1]));
+	fs.writeFileSync(script, "var app = 2;");
+	fs.writeFileSync(css, "body { color: navy; }");
+	const changed = await (await fetch(url)).text();
+	for (const asset of ["app.js", "site.css"]) {
+		const pattern = new RegExp("shared/" + asset + "[?]v=([a-f0-9]+)");
+		assert.notEqual(changed.match(pattern)[1], live.match(pattern)[1]);
+	}
+});
+
 test("native style sources render the same CSS as the component", async t => {
 	const site = fixture(t);
 	const root = site.config.webroot;

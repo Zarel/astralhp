@@ -20,6 +20,7 @@ export function withWebrootDefaults(config: WebrootConfig): Required<WebrootConf
 		markdownLayout: config.markdownLayout,
 		runtimePath: config.runtimePath,
 		excludePages: config.excludePages ?? [],
+		urlPaths: config.urlPaths ?? {},
 	};
 }
 
@@ -109,6 +110,21 @@ export function validateConfig(value: any, filename: string): Config {
 		)
 	) {
 		throw new Error("AstralHP configuration option excludePages must be an array of webroot-relative paths");
+	}
+	if (value.urlPaths !== undefined) {
+		const directories = value.urlPaths;
+		if (!directories || typeof directories !== "object" || Array.isArray(directories)) {
+			throw new Error("urlPaths must map public URL prefixes to directories");
+		}
+		for (const [prefix, directory] of Object.entries(directories)) {
+			const url = URL.parse(prefix, "https://astralhp.local");
+			if (
+				!/^(?:https?:)?\/\/[^/]/i.test(prefix) || /[\\?#]/.test(prefix) || !url || url.username || url.password ||
+				typeof directory !== "string" || !directory.trim()
+			) {
+				throw new Error(`Invalid urlPaths mapping for ${prefix}`);
+			}
+		}
 	}
 	if (
 		value.markdownLayout !== undefined &&

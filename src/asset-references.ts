@@ -12,6 +12,7 @@ export interface AssetReference {
 	insert: number;
 	pathname: string;
 	mayInline: boolean;
+	mapping?: { directory: string; publicPrefix: string };
 	body?: string;
 }
 
@@ -24,8 +25,9 @@ export function assetReferences(
 	webroot: Webroot,
 	filename: string,
 	code: string,
-	kind: "ES3" | "JS" | "CSS" = "ES3",
+	kind: "ES3" | "JS" | "CSS" | "CachebustScript" = "ES3",
 ): AssetReferences {
+	if (!code.includes(kind)) return { assets: [], sources: [] };
 	const { frontmatter, elements, offset } = new AstroTemplate(code);
 	const names = new Set<string>();
 	const namespaces = new Set<string>();
@@ -80,11 +82,19 @@ export function assetReferences(
 			fail("requires attribute spreads to appear before src");
 		}
 		const source: string = src!.value.value;
-		if (!source || source.startsWith("//") || /[\\?#]|^[a-z][a-z\d+.-]*:/i.test(source)) {
-			fail("src must be a local path without a query or fragment");
+		const external = /^(?:https?:)?\/\//i.test(source);
+		const mayInline = attributes.some(attr => attr.type === "JSXSpreadAttribute" || attr.name?.name === "inline");
+		if (!source || /[\\?#]/.test(source) || (!external && /^[a-z][a-z\d+.-]*:/i.test(source))) {
+			fail("src must be a local path or mapped URL without a query or fragment");
+		}
+		if (
+			external && kind !== "CachebustScript" && kind !== "JS" &&
+			!(kind === "CSS" && !mayInline && source.endsWith(".css"))
+		) {
+			fail("src must be a local path for compiled or inline assets");
 		}
 		let pathname = source;
-		if (!source.startsWith("/")) {
+		if (!external && !source.startsWith("/")) {
 			const resolved = fileURLToPath(new URL(source, pathToFileURL(filename)));
 			if (!isPathInside(webroot.config.webroot, resolved)) {
 				fail(`source must be inside the webroot: ${source}`);
@@ -92,22 +102,27 @@ export function assetReferences(
 			pathname = publicURL(path.relative(webroot.config.webroot, resolved));
 		}
 		const url = new URL(pathname, "http://astralhp.local/");
-		const target = webroot.resolveFile(url);
+		const mapping = external ? webroot.mappedAsset(source) : null;
+		const target = external ? mapping?.filename : webroot.resolveFile(url);
+		if (external && !target) fail(`no local path mapped for ${source}`);
 		if (!target) fail(`source does not exist inside the webroot: ${source}`);
 		if (kind === "CSS") {
 			if (!/\.(?:css|scss)$/.test(target!)) fail("src must reference a .css or .scss file");
 			sources.add(target!);
 		} else if (kind === "JS" && /\.(?:[cm]?js|jsx|tsx?)$/.test(target!) && !target!.endsWith(".d.ts")) {
 			sources.add(target!);
-		} else if (isES3Source(target!)) sources.add(target!);
-		else if (!/\.m?js$/.test(target!)) fail("src must reference a .ts, .tsx, .js, or .mjs file");
+		} else if (kind === "ES3" && isES3Source(target!)) sources.add(target!);
+		else if (kind !== "CachebustScript" && !/\.m?js$/.test(target!)) {
+			fail("src must reference a .ts, .tsx, .js, or .mjs file");
+		}
 		assets.push({
 			source: target!,
 			start: offset(src!.value.start),
 			end: offset(src!.value.end),
 			insert: offset(node.name.end),
-			pathname: url.pathname,
-			mayInline: attributes.some(attr => attr.type === "JSXSpreadAttribute" || attr.name?.name === "inline"),
+			pathname: external ? source : url.pathname,
+			...(mapping ? { mapping } : {}),
+			mayInline,
 		});
 	}
 	return { sources: [...sources], assets };

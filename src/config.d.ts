@@ -9,6 +9,7 @@ declare global {
 		interface ScriptHTMLAttributes {
 			min?: boolean;
 			raw?: boolean;
+			"cachebust-only"?: boolean;
 			es3?: boolean;
 			ES3?: boolean;
 			inline?: boolean;
@@ -26,6 +27,8 @@ export interface WebrootConfig {
 	webroot?: string;
 	/** Files or directories to skip during page discovery, relative to the webroot. */
 	excludePages?: readonly string[];
+	/** Public HTTP(S) URL prefixes mapped to local directories relative to the project. */
+	urlPaths?: Record<string, string>;
 	/**
 	 * Serve `.md`, `.ts`, `.scss`, `.js.map` etc files over HTTP. Defaults to true.
 	 * Note that `.astro` and `.mdx` sources will never be served.

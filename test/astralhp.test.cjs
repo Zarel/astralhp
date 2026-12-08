@@ -501,6 +501,42 @@ test("cachebusts file contents regardless of modification time", t => {
 	);
 });
 
+test("reuses a file hash across renders and reads a replaced file again", t => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "astralhp-test-"));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+	const site = new Webroot({ webroot: root });
+	const file = path.join(root, "app.js");
+	const base = new URL("https://example.test/");
+	fs.writeFileSync(file, "first");
+	const read = t.mock.method(fs, "readFileSync");
+	const before = cachebust(site, "/app.js", base);
+	assert.equal(cachebustES3Script(site, "/app.js", base), before);
+	assert.equal(read.mock.callCount(), 1);
+	fs.writeFileSync(file + ".new", "other");
+	fs.renameSync(file + ".new", file);
+	assert.notEqual(cachebust(site, "/app.js", base), before);
+	assert.equal(read.mock.callCount(), 2);
+});
+
+test("mapped assets stay inside their configured host, URL prefix and directory", t => {
+	const project = fs.mkdtempSync(path.join(os.tmpdir(), "astralhp-test-"));
+	t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+	const assets = path.join(project, "assets");
+	fs.mkdirSync(assets);
+	fs.writeFileSync(path.join(assets, "app.js"), "script");
+	fs.writeFileSync(path.join(project, "outside.js"), "outside");
+	fs.symlinkSync(path.join(project, "outside.js"), path.join(assets, "link.js"));
+	const site = new Webroot({ webroot: project, urlPaths: { "https://cdn.test/js/": assets } });
+	const base = new URL("https://site.test/");
+	assert.match(cachebust(site, "https://cdn.test/js/app.js", base), /app\.js\?v=/);
+	for (const source of [
+		"http://cdn.test/js/app.js", "https://elsewhere.test/js/app.js", "https://cdn.test/js2/app.js",
+		"https://cdn.test/js/link.js", "https://cdn.test/js/..%2Foutside.js",
+	]) {
+		assert.throws(() => cachebust(site, source, base), /No local file mapped/);
+	}
+});
+
 test("maps TypeScript script URLs to hashes of compiled JavaScript", async t => {
 	const webroot = fs.mkdtempSync(path.join(os.tmpdir(), "astralhp-test-"));
 	const site = new Webroot({ webroot });
@@ -558,9 +594,9 @@ test("rejects assets that cannot be cachebusted locally", t => {
 	t.after(() => fs.rmSync(webroot, { recursive: true, force: true }));
 	const base = new URL("https://example.test/");
 
-	assert.throws(() => cachebust(site, "", base), /relative or root-relative URL/);
-	assert.throws(() => cachebust(site, "//example.com/style.css", base), /relative or root-relative URL/);
-	assert.throws(() => cachebust(site, "https://example.com/style.css", base), /relative or root-relative URL/);
+	assert.throws(() => cachebust(site, "", base), /Invalid cachebusted asset URL/);
+	assert.throws(() => cachebust(site, "//example.com/style.css", base), /No local file mapped/);
+	assert.throws(() => cachebust(site, "https://example.com/style.css", base), /No local file mapped/);
 	assert.throws(() => cachebust(site, "/style.css?old", base), /query or fragment/);
 	assert.throws(() => cachebust(site, "/missing.css", base), /does not exist/);
 });

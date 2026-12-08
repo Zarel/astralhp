@@ -1,0 +1,12 @@
+---
+import type { HTMLAttributes } from "astro/types";
+import { assetWebroot, cachebust } from "../cachebuster.js";
+
+type Props = Omit<HTMLAttributes<"script">, "src"> & { src: string };
+const { src, ...attributes } = Astro.props;
+---
+<script
+	is:inline
+	{...attributes}
+	src={cachebust(assetWebroot(), src, Astro.url)}
+></script>

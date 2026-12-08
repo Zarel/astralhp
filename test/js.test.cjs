@@ -389,3 +389,95 @@ test("JS development recovers after an imported dependency has a syntax error", 
 	await reloaded;
 	assert.match(fs.readFileSync(path.join(site.dist, "scripts/app.min.js"), "utf8"), /repaired/);
 });
+
+test("mapped min scripts publish the module, styles and chunks on the asset webroot", async t => {
+	const project = fs.mkdtempSync(path.join(__dirname, "../.astralhp-test-shared js-"));
+	t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+	const replays = path.join(project, "replays");
+	const play = path.join(project, "play");
+	fs.mkdirSync(replays);
+	fs.mkdirSync(path.join(play, "js"), { recursive: true });
+	fs.writeFileSync(
+		path.join(project, "astralhp.mts"), `export const config = {
+		webroot: ["play", "replays"], adapter: "apache-proxy",
+		urlPaths: {"//play.example/": "play"}
+	};`,
+	);
+	fs.writeFileSync(path.join(play, "index.astro"), "Play");
+	fs.writeFileSync(path.join(play, "js/app.ts"), 'import "./app.css"; export const load = () => import("./lazy.ts");');
+	fs.writeFileSync(path.join(play, "js/app.css"), "body {color: navy}");
+	const lazy = path.join(play, "js/lazy.ts");
+	fs.writeFileSync(lazy, "export const version = 1;");
+	const tag = '<script min defer src="//play.example/js/app.ts"></script>';
+	fs.writeFileSync(path.join(replays, "index.astro"), tag);
+	fs.writeFileSync(path.join(replays, "live.astro"), "---\nexport const prerender = false;\n---\n" + tag);
+	const [owner, consumer] = await Webroot.requireAll(project);
+	const html = () => fs.readFileSync(path.join(consumer.dist, "index.html"), "utf8");
+	const entryURL = page => {
+		const match = page.match(/src="(\/\/play\.example\/js\/app\.min\.js\?v=[a-f0-9]{16})"/);
+		assert(match, page);
+		return match[1];
+	};
+	await build(consumer);
+	const before = entryURL(html());
+	fs.writeFileSync(lazy, 'export const version = "before-edit";');
+	await build(owner);
+	const page = html();
+	assert.notEqual(entryURL(page), before);
+	assert(!fs.existsSync(path.join(consumer.dist, "js/app.min.js")));
+	const server = new AstralHPServer([owner, consumer], { port: 0 });
+	await server.listen();
+	t.after(() => server.close());
+	const get = (site, pathname) => fetch(`http://127.0.0.1:${server.server.address().port}${pathname}`, {
+		headers: { "X-AstralHP-Document-Root": site.config.webroot },
+	});
+	assert.equal(entryURL(await (await get(consumer, "/live")).text()), entryURL(page));
+	const css = page.match(/href="\/\/play\.example(\/js\/_assets\/[^"]+\.css)"/)[1];
+	const script = await get(owner, entryURL(page).slice("//play.example".length));
+	assert.equal(script.headers.get("access-control-allow-origin"), "*");
+	const chunk = (await script.text()).match(/_chunks\/[\w-]+\.js/)[0];
+	for (const asset of [css, "/js/" + chunk]) {
+		const response = await get(owner, asset);
+		assert.equal(response.status, 200);
+		assert.equal(response.headers.get("access-control-allow-origin"), "*");
+	}
+	async function startDev(site) {
+		const reservation = net.createServer();
+		await new Promise(resolve => reservation.listen(0, "127.0.0.1", resolve));
+		const port = reservation.address().port;
+		await new Promise(resolve => reservation.close(resolve));
+		const worker = await dev(site, { port });
+		t.after(() => worker.close());
+		return `http://localhost:${port}`;
+	}
+	const consumerDev = await startDev(consumer);
+	const devPage = () => fetch(consumerDev + "/live").then(res => res.text());
+	const devEntry = page => page.match(/src="(\/@fs\/[^"]*app\.min\.js\?v=[a-f0-9]{16})"/)[1];
+	const devURL = () => devPage().then(devEntry);
+	const initial = await devURL();
+	assert.equal(
+		initial.split("?")[0], "/@fs" + pathToFileURL(path.join(play, ".caches/dev-shared/js/app.min.js")).pathname,
+	);
+	const fetchDevAsset = (url, accept) => fetch(new URL(url, consumerDev), { headers: { Accept: accept } });
+	const devScript = await fetchDevAsset(initial, "*/*");
+	assert.equal(devScript.status, 200);
+	const content = await devScript.text();
+	const devChunk = content.match(/import\(["']([^"']*_chunks\/[^"']+\.js[^"']*)["']\)/)[1];
+	const chunkResponse = await fetchDevAsset(new URL(devChunk, consumerDev + initial), "*/*");
+	assert.equal(chunkResponse.status, 200);
+	assert.match(await chunkResponse.text(), /before-edit/);
+	const devCSS = (await devPage()).match(/href="(\/@fs\/[^"]+\.css)"/)[1];
+	const stylesheet = await fetchDevAsset(devCSS, "text/css");
+	assert.match(stylesheet.headers.get("content-type"), /text\/css/);
+	assert.match(await stylesheet.text(), /navy/);
+	fs.writeFileSync(lazy, 'export const version = "after-edit";');
+	let updated = initial;
+	for (let i = 0; i < 50 && updated === initial; i++) {
+		await new Promise(resolve => setTimeout(resolve, 100));
+		updated = await devURL();
+	}
+	assert.notEqual(updated, initial);
+	const updatedScript = await fetchDevAsset(updated, "*/*");
+	assert.equal(updatedScript.status, 200);
+	assert.notEqual(await updatedScript.text(), content);
+});

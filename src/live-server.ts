@@ -52,6 +52,7 @@ export class AstralHPServer {
 	readonly port: number;
 	private readonly webrootsByDocumentRoot = new Map<string, Webroot>();
 	private readonly nodeWebroot: Webroot | null;
+	private readonly sharedAssets = new Set<string>();
 	private readonly handlers = new Map<Webroot, RequestHandler>();
 
 	constructor(
@@ -145,6 +146,7 @@ export class AstralHPServer {
 			return;
 		}
 		if (lookup.kind === "file" && (request.method === "GET" || request.method === "HEAD")) {
+			if (this.sharedAssets.has(lookup.filename)) response.setHeader("Access-Control-Allow-Origin", "*");
 			sendFile(request, response, lookup.filename);
 			return;
 		}
@@ -174,6 +176,12 @@ export class AstralHPServer {
 				throw new Error(
 					`No build found. Run "astralhp build ${webroot.config.webroot}" first.`,
 				);
+			}
+			const shared = path.join(webroot.dist, ".shared-assets.json");
+			if (fs.existsSync(shared)) {
+				for (const file of JSON.parse(fs.readFileSync(shared, "utf8")) as string[]) {
+					this.sharedAssets.add(path.join(canonicalPath(webroot.dist), file));
+				}
 			}
 			const entrypoint = path.join(webroot.dist, ".server", "app.mjs");
 			if (!fs.existsSync(entrypoint)) {

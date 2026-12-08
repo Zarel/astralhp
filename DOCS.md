@@ -54,9 +54,6 @@ component:
 <style src="../shared.css"></style>
 ```
 
-The resolved file must be inside the webroot. Missing files, existing queries,
-fragments, and external URLs are errors.
-
 For a `.ts`, `.tsx`, `.js`, or `.jsx` source, `<script min>` builds a bundled
 and minified `.min.js` file, and also builds a corresponding `.min.js.map`
 source map:
@@ -76,6 +73,31 @@ Add `inline` to put the compiled contents directly into a `<style>` or
 <style src="/style.scss" inline></style>
 <script min src="/js/app.ts" inline></style>
 ```
+
+Use `cachebust-only` to cachebust without doing any sort of build at all:
+
+```astro
+<script cachebust-only defer src="/js/app.js"></script>
+```
+
+In combination with the `urlPaths` config option, you can cachebust
+assets outside of your webroot:
+
+```ts
+export const config: import("astralhp").Config = {
+	webroot: "www",
+	urlPaths: { "//cdn.example.com/assets/": "shared" },
+};
+```
+
+```astro
+<style src="https://cdn.example.com/assets/site.css"></style>
+<script cachebust-only defer src="//cdn.example.com/assets/app.js"></script>
+```
+
+This will cachebust `shared/site.css` and `shared/app.js`.
+If the `urlPaths` entry points to another webroot, you can even
+use `<script min>`.
 
 ## `.md` and `.mdx` Markdown files
 
