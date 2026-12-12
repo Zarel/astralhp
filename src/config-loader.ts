@@ -14,6 +14,7 @@ export function withWebrootDefaults(config: WebrootConfig): Required<WebrootConf
 		webroot: config.webroot ?? ".",
 		adapter: config.adapter ?? "apache-static",
 		port: config.port ?? 4321,
+		workers: config.workers ?? 1,
 		prerender: config.prerender ?? true,
 		serveSourceFiles: config.serveSourceFiles ?? true,
 		markdownAddTargetBlank: config.markdownAddTargetBlank ?? false,
@@ -78,6 +79,7 @@ export function validateConfig(value: any, filename: string): Config {
 			) {
 				throw new Error(`${label} must be a non-empty path or an object with a non-empty webroot`);
 			}
+			if ("workers" in options) throw new Error(`${label}: set workers at the project level`);
 			validateConfig(options, label);
 		}
 	} else if (
@@ -93,6 +95,10 @@ export function validateConfig(value: any, filename: string): Config {
 		throw new Error(
 			'AstralHP configuration option adapter must be "node", "apache-proxy", "apache-cgi", or "apache-static"',
 		);
+	}
+	const { workers } = value;
+	if (workers !== undefined && workers !== "auto" && (!Number.isSafeInteger(workers) || workers < 1)) {
+		throw new Error('AstralHP configuration option workers must be a positive integer or "auto"');
 	}
 	if (value.serveSourceFiles !== undefined && typeof value.serveSourceFiles !== "boolean") {
 		throw new Error("AstralHP configuration option serveSourceFiles must be a boolean");

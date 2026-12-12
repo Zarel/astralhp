@@ -1,4 +1,5 @@
 import { type ChildProcess, fork } from "node:child_process";
+import type { Worker } from "node:cluster";
 import { fileURLToPath } from "node:url";
 
 import type { LoadedWebrootConfig } from "./config-loader.js";
@@ -23,10 +24,6 @@ type WorkerMessage =
 	{ type: "ready"; result?: unknown } |
 	{ type: "error"; error: SerializedError };
 
-const WORKER_ENTRYPOINT = fileURLToPath(
-	new URL("./astro-worker.js", import.meta.url),
-);
-
 function workerError(error: SerializedError): Error {
 	const result = new Error(error.message);
 	result.name = error.name;
@@ -39,22 +36,21 @@ export interface AstralHPProcess {
 	close(): Promise<void>;
 }
 
-export interface AstralHPLiveProcess extends AstralHPProcess {
+export interface LiveServerInfo {
 	readonly urls: readonly string[];
 	readonly startupMessage: string;
 }
 
-class WorkerProcess implements AstralHPProcess {
+export interface AstralHPLiveProcess extends AstralHPProcess, LiveServerInfo {}
+
+export class WorkerProcess implements AstralHPProcess {
+	static readonly entrypoint: string = fileURLToPath(new URL("./astro-worker.js", import.meta.url));
 	readonly finished: Promise<void>;
 	private readonly child: ChildProcess;
 	private readonly ready: Promise<unknown>;
 
-	constructor(request: WorkerRequest, cwd?: string) {
-		const child = fork(WORKER_ENTRYPOINT, [], {
-			cwd,
-			stdio: ["inherit", "inherit", "inherit", "ipc"],
-		});
-		this.child = child;
+	constructor(request: WorkerRequest, child: ChildProcess | Worker) {
+		this.child = "process" in child ? child.process : child;
 
 		let resolveReady!: (result: unknown) => void;
 		let rejectReady!: (error: Error) => void;
@@ -113,7 +109,7 @@ class WorkerProcess implements AstralHPProcess {
 		// Startup callers observe `ready`; runtime callers can observe `finished`.
 		this.finished.catch(() => {});
 
-		child.send(request);
+		this.child.send(request);
 	}
 
 	waitUntilReady(): Promise<unknown> {
@@ -136,11 +132,13 @@ function run(
 		webroots :
 		[webroots as Webroot];
 	if (!roots.length) throw new Error("No AstralHP webroots found");
-	return new WorkerProcess({
+	if (operation === "start") cwd ??= Webroot.workerDirectory(roots);
+	const request = {
 		operation,
 		webroots: roots.map(({ config, configFile, isolatedCache }) => ({ config, configFile, isolatedCache })),
 		...(options === undefined ? {} : { options }),
-	}, cwd ?? (operation === "start" ? Webroot.workerDirectory(roots) : undefined));
+	};
+	return new WorkerProcess(request, fork(WorkerProcess.entrypoint, [], { cwd }));
 }
 
 /** Webroots that share bundle output must finish collecting entries before any dist is published. */
@@ -196,13 +194,14 @@ export async function dev(
 	return worker;
 }
 
+/** Start a single serving process. The CLI manager handles the project's workers setting. */
 export async function start(
 	webroots: Webroot | readonly Webroot[],
 	{ logStartup = true, ...options }: LiveServerOptions & { logStartup?: boolean } = {},
 	cwd?: string,
 ): Promise<AstralHPLiveProcess> {
 	const worker = run("start", webroots, options, cwd);
-	const info = await worker.waitUntilReady() as Pick<AstralHPLiveProcess, "urls" | "startupMessage">;
+	const info = await worker.waitUntilReady() as LiveServerInfo;
 	if (logStartup) console.log(info.startupMessage);
 	return Object.assign(worker, info);
 }

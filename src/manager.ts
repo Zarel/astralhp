@@ -8,10 +8,9 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { text } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
-import { type AstralHPLiveProcess, start } from "./astro-process.js";
 import { findProjectDir, type ManagedProject, managedProject } from "./config-loader.js";
+import { LiveWorkers } from "./live-workers.js";
 import { canonicalPath } from "./utils.js";
-import { Webroot } from "./webroot.js";
 
 const RUNTIME_DIRECTORY = path.join(".caches", "run");
 const CONTROL_SOCKET = path.join(RUNTIME_DIRECTORY, "control.sock");
@@ -174,26 +173,27 @@ export class RemoteManager {
 }
 
 class ServerManager {
-	private readonly webroots: Webroot[];
+	private readonly webroots: string[];
 	private readonly project: ManagedProject;
 	private readonly index = path.resolve(managerIndexDir());
 	private readonly id = randomUUID();
 	private readonly server: http.Server;
-	private worker: AstralHPLiveProcess | undefined;
+	private readonly workers: LiveWorkers;
 	private stopping = false;
 	private pending: Promise<unknown> = Promise.resolve();
 
 	constructor(project: ManagedProject) {
 		this.project = project;
-		this.webroots = project.configs.map(Webroot.fromLoadedConfig);
+		this.webroots = project.configs.map(site => canonicalPath(site.config.webroot));
+		this.workers = new LiveWorkers(project.configs);
 		this.server = http.createServer((req, res) => {
 			if (req.method === "POST" && req.url === "/status") {
 				const info: RemoteManager = {
 					id: this.id,
 					pid: process.pid,
-					worker: this.worker ? "running" : "stopped",
+					worker: this.workers.status,
 					socket: path.resolve(CONTROL_SOCKET),
-					webroots: this.webroots.map(webroot => webroot.config.webroot),
+					webroots: this.webroots,
 					lookupDirectories: project.lookupDirectories,
 				};
 				res.end(JSON.stringify(info));
@@ -214,9 +214,7 @@ class ServerManager {
 		const { DatabaseSync } = await import("node:sqlite");
 		const lock = new DatabaseSync(path.join(runtime, "manager.sqlite"));
 		try {
-			const reply = await RemoteManager.claimOrContact(
-				lock, this.webroots.map(site => canonicalPath(site.config.webroot)),
-			);
+			const reply = await RemoteManager.claimOrContact(lock, this.webroots);
 			if (reply !== null) {
 				if (!process.send) throw new Error(reply);
 				lock.close();
@@ -233,12 +231,12 @@ class ServerManager {
 		}
 		this.server.once("close", () => lock.close());
 
-		const startup = this.launchWorker({ logStartup: false });
+		const startup = this.workers.start();
 		this.pending = startup;
 		try {
-			const worker = await startup;
+			const message = await startup;
 			this.register();
-			return worker.startupMessage;
+			return message;
 		} catch (error) {
 			this.stopping = true;
 			this.server.close();
@@ -258,22 +256,8 @@ class ServerManager {
 		this.server.once("close", () => fs.rmSync(link, { force: true }));
 	}
 
-	private async launchWorker(options: { logStartup?: boolean } = {}): Promise<AstralHPLiveProcess> {
-		const worker = await start(this.webroots, options);
-		this.worker = worker;
-		worker.finished.catch(error => console.error(error.message)).finally(() => {
-			if (this.worker === worker) this.worker = undefined;
-		});
-		return worker;
-	}
-
-	private async reload(): Promise<void> {
-		await this.worker?.close();
-		await this.launchWorker();
-	}
-
 	private async stop(): Promise<void> {
-		await this.worker?.close();
+		await this.workers.close();
 		this.stopping = true;
 		this.server.close(() => process.exit(0));
 	}
@@ -287,7 +271,7 @@ class ServerManager {
 		switch (req.url) {
 			case "/start": {
 				const requested: string[] = JSON.parse(await text(req));
-				const serving = this.webroots.map(site => canonicalPath(site.config.webroot));
+				const serving = this.webroots;
 				if (requested.length !== serving.length || !requested.every(root => serving.includes(root))) {
 					throw new Error([
 						`This project's manager is configured for: ${serving.join(", ")}.`,
@@ -295,12 +279,12 @@ class ServerManager {
 						"Run astralhp stop before changing webroots.",
 					].join("\n"));
 				}
-				if (!this.worker) throw new Error("The worker is stopped. Run astralhp reload to retry.");
-				res.end(["AstralHP is already running.", ...this.worker.urls].join("\n"));
+				if (!this.workers.urls.length) throw new Error("The worker is stopped. Run astralhp reload to retry.");
+				res.end(["AstralHP is already running.", ...this.workers.urls].join("\n"));
 				break;
 			}
 			case "/reload":
-				await this.reload();
+				console.log(await this.workers.start());
 				res.end("AstralHP reloaded.");
 				break;
 			case "/stop":

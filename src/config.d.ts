@@ -63,10 +63,18 @@ export interface WebrootConfig {
 	 */
 	runtimePath?: string | undefined;
 	/**
+	 * Number of worker processes for `astralhp start` and `astralhp serve`
+	 * (`node` and `apache-proxy`).
+	 * `"auto"` uses Node's `os.availableParallelism()`.
+	 *
+	 * @default 1
+	 */
+	workers?: number | "auto";
+	/**
 	 * Port for the AstralHP server. `apache-proxy` webroots with the same port
-	 * share one listener in the same process. Each `node` webroot must use a
-	 * different port. With `apache-proxy`, the port only serves dynamic routes
-	 * and is proxied by Apache.
+	 * share one listener. Each `node` webroot must use a different port. With
+	 * `apache-proxy`, the port only serves dynamic routes and is proxied by
+	 * Apache.
 	 *
 	 * @default 4321
 	 */
@@ -81,5 +89,5 @@ export type Config =
 		 * Paths relative to this config file, or per-webroot overrides.
 		 * Entries inherit the top-level settings.
 		 */
-		webroot: readonly (string | (WebrootConfig & { webroot: string }))[];
+		webroot: readonly (string | (Omit<WebrootConfig, "workers"> & { webroot: string }))[];
 	});

@@ -438,6 +438,18 @@ test("opens external Markdown and MDX links in a new tab when enabled", async t 
 	}
 });
 
+test("workers accepts a positive integer or auto for the whole project", async t => {
+	for (const workers of [0, -1, 1.5, "2", "max", null, Infinity]) {
+		assert.throws(() => validateConfig({ workers }, "config"), /workers must be a positive integer/);
+	}
+	assert.throws(() => validateConfig({ webroot: [{ webroot: "www", workers: 2 }] }, "config"), /project level/);
+	const project = fixture(t, { workers: 2, webroot: ["www", { webroot: "admin" }] });
+	const sites = await Webroot.requireAll(project);
+	assert.deepEqual(sites.map(site => site.config.workers), [2, 2]);
+	const single = new Webroot({ webroot: project });
+	assert.equal(single.config.workers, 1);
+});
+
 test("rejects malformed multi-webroot configurations", () => {
 	for (const value of [null, 42, "", {}, [], [""], [null], [42], [{}], [{ webroot: "" }], [["www"]]]) {
 		assert.throws(() => validateConfig({ webroot: value }, "config"), /webroot/);
@@ -512,8 +524,8 @@ return Response.json({ url: Astro.url.href, request: Astro.request.url, address:
 	assert.equal(direct.address, "127.0.0.1");
 });
 
-test("CLI lists and builds array entries, then serves both through a shared proxy listener", async t => {
-	const project = fixture(t, { adapter: "apache-proxy", webroot: ["first", { webroot: "second" }] });
+test("programmatic start serves all webroots in one child regardless of configured worker counts", async t => {
+	const project = fixture(t, { adapter: "apache-proxy", workers: 2, webroot: ["first", { webroot: "second" }] });
 	for (const name of ["first", "second"]) {
 		fs.mkdirSync(path.join(project, name));
 		fs.writeFileSync(
@@ -521,7 +533,7 @@ test("CLI lists and builds array entries, then serves both through a shared prox
 		);
 		fs.writeFileSync(
 			path.join(project, name, "live.astro"),
-			`---\nexport const prerender = false;\n---\n${name} dynamic {process.cwd()}`,
+			`---\nexport const prerender = false;\n---\n${name} dynamic {process.cwd()} pid={process.pid} parent={process.ppid}`,
 		);
 	}
 	const listed = spawnSync(process.execPath, [cli], { cwd: project, encoding: "utf8" });
@@ -541,18 +553,22 @@ test("CLI lists and builds array entries, then serves both through a shared prox
 			new RegExp(`${path.basename(site.config.webroot)} static`),
 		);
 	}
-	const port = await freePort();
-	const worker = await start(sites, { port, host: "127.0.0.1" });
+	const second = new Webroot({ ...sites[1].config, workers: "auto" });
+	const worker = await start([sites[0], second], { port: 0, host: "127.0.0.1" });
 	try {
+		assert.equal(worker.urls.length, 1);
+		const pids = new Set();
 		for (const site of sites) {
-			const response = await fetch(`http://127.0.0.1:${port}/live`, {
-				headers: { "X-AstralHP-Document-Root": site.config.webroot },
+			const response = await fetch(new URL("/live", worker.urls[0]), {
+				headers: { "X-AstralHP-Document-Root": site.config.webroot, Connection: "close" },
 			});
 			assert.equal(response.status, 200);
-			assert(
-				(await response.text()).includes(`${path.basename(site.config.webroot)} dynamic ${fs.realpathSync(project)}`),
-			);
+			const html = await response.text();
+			assert(html.includes(`${path.basename(site.config.webroot)} dynamic ${fs.realpathSync(project)}`));
+			assert(html.includes(`parent=${process.pid}`));
+			pids.add(html.match(/pid=(\d+)/)[1]);
 		}
+		assert.equal(pids.size, 1);
 	} finally {
 		await worker.close();
 	}

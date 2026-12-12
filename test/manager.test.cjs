@@ -87,6 +87,70 @@ test("background commands wait for readiness and recover from a failed reload", 
 	await assert.rejects(run("reload"), /not running/);
 });
 
+test("auto sizes the worker pool at manager startup", t => {
+	const { LiveWorkers } = require("../dist/live-workers.js");
+	t.mock.method(require("node:cluster"), "setupPrimary", () => {});
+	const sites = [{ config: { workers: "auto" } }];
+	let cpus = 3;
+	t.mock.method(os, "availableParallelism", () => cpus);
+	const workers = new LiveWorkers(sites);
+	cpus = 1;
+	assert.equal(workers.status, "0/3 running");
+	assert.equal(new LiveWorkers(sites).status, "stopped");
+});
+
+test("clustered Node workers share a port and keep serving through reloads", async t => {
+	const { project, run, entry, url } = await fixture(t);
+	fs.writeFileSync(
+		path.join(project, "astralhp.mts"),
+		'export const config = { adapter: "node", webroot: "www", workers: 2 };',
+	);
+	const publish = version =>
+		fs.writeFileSync(
+			entry, `export function handler(req, res) {
+	res.end("${version} " + process.pid);
+	if (req.url === "/live/exit") process.exit(1);
+}`,
+		);
+	const pids = async version => {
+		const result = new Set();
+		for (let i = 0; i < 12 && result.size < 2; i++) {
+			const response = await fetch(url, { headers: { Connection: "close" } });
+			const [body, pid] = (await response.text()).split(" ");
+			assert.equal(body, version);
+			result.add(pid);
+		}
+		assert.equal(result.size, 2);
+		return result;
+	};
+	await assert.rejects(run("start"), /no Astro server entrypoint/);
+	publish("first");
+	const { stdout } = await run("start");
+	assert.equal(stdout.match(/AstralHP running/g).length, 1);
+	assert.match((await run("ps")).stdout, /2\/2 running/);
+	const first = await pids("first");
+	// Let one replacement start listening before its sibling fails.
+	fs.writeFileSync(
+		entry, `import cluster from "node:cluster";
+if (cluster.worker.id % 2 === 0) {
+	await new Promise(resolve => setTimeout(resolve, 300));
+	throw new Error("broken build");
+}
+export function handler(req, res) { res.end("partial"); }`,
+	);
+	await assert.rejects(run("reload"), /broken build/);
+	assert.deepEqual(await pids("first"), first);
+	await (await fetch(url + "/exit")).text();
+	assert.match((await run("ps")).stdout, /1\/2 running/);
+	assert.match(await (await fetch(url)).text(), /^first /);
+	publish("second");
+	await run("reload");
+	for (const pid of await pids("second")) assert(!first.has(pid));
+	assert.match((await run("ps")).stdout, /2\/2 running/);
+	await run("stop");
+	await assert.rejects(fetch(url));
+});
+
 test("an unhandled rejection in a proxy request is logged and the worker keeps serving", async t => {
 	const { project, run, url } = await fixture(t);
 	fs.writeFileSync(
@@ -111,14 +175,28 @@ export async function GET({ url }) {
 	assert.match(log, /Error: detached proxy task failed/);
 });
 
-test("background start prints the URL assigned to an ephemeral port", async t => {
-	const { options, run, publish } = await fixture(t);
+test("background start prints one ephemeral URL shared by both Apache proxy workers", async t => {
+	const { project, options, run } = await fixture(t);
+	fs.writeFileSync(
+		path.join(project, "astralhp.mts"),
+		'export const config = { adapter: "apache-proxy", webroot: "www", workers: 2 };',
+	);
+	fs.writeFileSync(
+		path.join(project, "www/live.astro.js"),
+		"export const prerender = false; export function GET() { return new Response(String(process.pid)); }",
+	);
+	await run("build");
 	options.env.PORT = "0";
-	publish("ephemeral");
 	const { stdout } = await run("start");
 	const url = stdout.match(/^AstralHP running, listening to (http:\/\/127\.0\.0\.1:[1-9]\d*\/)$/m)?.[1];
 	assert(url, stdout);
-	assert.equal(await (await fetch(url)).text(), "ephemeral");
+	const pids = new Set();
+	for (let i = 0; i < 12 && pids.size < 2; i++) {
+		const response = await fetch(new URL("/live", url), { headers: { Connection: "close" } });
+		assert.equal(response.status, 200);
+		pids.add(await response.text());
+	}
+	assert.equal(pids.size, 2);
 });
 
 test("competing webroots share one project manager and report the winning selection", async t => {
