@@ -232,7 +232,7 @@ async function loadConfig(filename: string): Promise<LoadedWebrootConfig[]> {
 	}));
 }
 
-async function loadConfiguredWebroots(configs: string[]): Promise<LoadedWebrootConfig[]> {
+export async function loadConfiguredWebroots(configs: string[]): Promise<LoadedWebrootConfig[]> {
 	const webroots = (await Promise.all(configs.map(loadConfig))).flat();
 	const webrootsByPath = new Map<string, LoadedWebrootConfig>();
 	for (const webroot of webroots) {

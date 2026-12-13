@@ -1,4 +1,5 @@
 import { fork } from "node:child_process";
+import cluster from "node:cluster";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -8,7 +9,8 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { text } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
-import { findProjectDir, type ManagedProject, managedProject } from "./config-loader.js";
+import { WorkerProcess } from "./astro-process.js";
+import { findProjectDir, loadConfiguredWebroots, type ManagedProject, managedProject } from "./config-loader.js";
 import { LiveWorkers } from "./live-workers.js";
 import { canonicalPath } from "./utils.js";
 
@@ -178,11 +180,12 @@ class ServerManager {
 	private readonly index = path.resolve(managerIndexDir());
 	private readonly id = randomUUID();
 	private readonly server: http.Server;
-	private readonly workers: LiveWorkers;
+	private workers: LiveWorkers;
 	private stopping = false;
 	private pending: Promise<unknown> = Promise.resolve();
 
 	constructor(project: ManagedProject) {
+		cluster.setupPrimary({ exec: WorkerProcess.entrypoint, args: [] });
 		this.project = project;
 		this.webroots = project.configs.map(site => canonicalPath(site.config.webroot));
 		this.workers = new LiveWorkers(project.configs);
@@ -256,6 +259,25 @@ class ServerManager {
 		this.server.once("close", () => fs.rmSync(link, { force: true }));
 	}
 
+	private async reload(): Promise<void> {
+		const { configs } = this.project;
+		const { configFile } = configs[0]!;
+		const sites = configFile ? await loadConfiguredWebroots([configFile]) : configs;
+		// Keep the selection from start, even when reload was invoked from a sibling webroot.
+		const selected = this.webroots.map(webroot => {
+			const site = sites.find(site => canonicalPath(site.config.webroot) === webroot);
+			if (!site) {
+				throw new Error(`Webroot ${webroot} is no longer configured. Run astralhp stop before changing webroots.`);
+			}
+			return site;
+		});
+		const previous = this.workers;
+		const next = new LiveWorkers(selected);
+		console.log(await next.start());
+		this.workers = next;
+		await previous.close();
+	}
+
 	private async stop(): Promise<void> {
 		await this.workers.close();
 		this.stopping = true;
@@ -284,7 +306,7 @@ class ServerManager {
 				break;
 			}
 			case "/reload":
-				console.log(await this.workers.start());
+				await this.reload();
 				res.end("AstralHP reloaded.");
 				break;
 			case "/stop":

@@ -76,8 +76,9 @@ test("background commands wait for readiness and recover from a failed reload", 
 	assert.equal(await (await fetch(url)).text(), "second");
 	fs.writeFileSync(entry, 'setInterval(() => {}, 60000); throw new Error("broken build");');
 	await assert.rejects(run("reload"), /broken build/);
-	await assert.rejects(run("start"), /worker is stopped/);
-	assert.match((await run("ps")).stdout, /\tstopped\t/);
+	assert.match((await run("start")).stdout, /already running/);
+	assert.match((await run("ps")).stdout, /\trunning\t/);
+	assert.equal(await (await fetch(url)).text(), "second");
 	publish("fixed");
 	await run("reload");
 	assert.equal(await (await fetch(url)).text(), "fixed");
@@ -87,9 +88,36 @@ test("background commands wait for readiness and recover from a failed reload", 
 	await assert.rejects(run("reload"), /not running/);
 });
 
+test("reload resizes the worker pool without replacing the manager", async t => {
+	const { project, run, entry, url } = await fixture(t);
+	const configure = workers =>
+		fs.writeFileSync(
+			path.join(project, "astralhp.mts"),
+			`export const config = { adapter: "apache-proxy", webroot: "www", workers: ${workers} };`,
+		);
+	fs.writeFileSync(entry, "export function handler(req, res) { res.end(String(process.pid)); }");
+	await run("start");
+	const status = async () => (await run("ps", ".")).stdout.trim().split("\n")[1].split("\t");
+	const [manager] = await status();
+	const pid = async () => (await fetch(url, { headers: { Connection: "close" } })).text();
+	const first = await pid();
+	configure(0);
+	await assert.rejects(run("reload"), /workers must be a positive integer/);
+	assert.equal(await pid(), first);
+	for (const count of [2, 3, 1]) {
+		configure(count);
+		await run("reload");
+		const [current, workers] = await status();
+		assert.equal(current, manager);
+		assert.equal(workers, count === 1 ? "running" : `${count}/${count} running`);
+		const pids = new Set();
+		for (let i = 0; i < 12; i++) pids.add(await pid());
+		assert.equal(pids.size, count);
+	}
+});
+
 test("auto sizes the worker pool at manager startup", t => {
 	const { LiveWorkers } = require("../dist/live-workers.js");
-	t.mock.method(require("node:cluster"), "setupPrimary", () => {});
 	const sites = [{ config: { workers: "auto" } }];
 	let cpus = 3;
 	t.mock.method(os, "availableParallelism", () => cpus);
@@ -220,7 +248,12 @@ test("competing webroots share one project manager and report the winning select
 	const status = (await run("ps", ".")).stdout;
 	assert.equal((await run("ps", loser)).stdout, status);
 	assert.equal((await run("ps")).stdout, status);
+	await assert.rejects(run("reload", loser), /broken config/);
+	configure([loser]);
+	await assert.rejects(run("reload", loser), /no longer configured/);
+	configure([loser, winner]);
 	await run("reload", loser);
+	assert.equal((await run("ps")).stdout, status);
 	await run("stop");
 	configure(["www", "admin"]);
 	await run("start");
@@ -277,7 +310,7 @@ async function serveForeground(options, ...args) {
 }
 
 test("serve stays in the foreground and accepts commands for its explicit webroot", async t => {
-	const { options, project, run, publish, url } = await fixture(t);
+	const { options, project, run, publish, entry, url } = await fixture(t);
 	publish("foreground");
 	const started = await run("start", "www");
 	await run("stop", "www");
@@ -286,14 +319,20 @@ test("serve stays in the foreground and accepts commands for its explicit webroo
 	assert.equal(output, `AstralHP running, listening to ${new URL("/", url).href}\nServing ${webroot}\n`);
 	assert.equal(started.stdout, output);
 	assert.equal(await (await fetch(url)).text(), "foreground");
+	// Request the old worker from the replacement before it starts listening.
+	fs.writeFileSync(
+		entry, `const previous = await (await fetch("${url}")).text();
+export function handler(req, res) { res.end("replaced " + previous); }`,
+	);
 	await run("reload");
+	assert.equal(await (await fetch(url)).text(), "replaced foreground");
 	await run("stop", "www");
 	assert.deepEqual(await exit, [0, null]);
 });
 
 test("a crashed manager releases its SQLite lock and the next start reclaims control.sock", async t => {
 	const { project, options, run, entry, publish, url } = await fixture(t);
-	publish("first");
+	fs.writeFileSync(entry, "export function handler(req, res) { res.end('exiting', () => process.exit(1)); }");
 	const { child, exit } = await serveForeground(options);
 	const runtime = path.join(project, ".caches/run");
 	const lockFile = path.join(runtime, "manager.sqlite");
@@ -301,10 +340,10 @@ test("a crashed manager releases its SQLite lock and the next start reclaims con
 	const socket = path.join(runtime, "control.sock");
 
 	// Leave the manager alive without a worker so the HTTP port is free.
-	fs.writeFileSync(entry, 'throw new Error("broken build");');
-	await assert.rejects(run("reload"), /broken build/);
+	assert.equal(await (await fetch(url)).text(), "exiting");
 	publish("recovered");
 	await assert.rejects(run("start"), /worker is stopped/);
+	assert.match((await run("ps")).stdout, /\tstopped\t/);
 	child.kill("SIGKILL");
 	await exit;
 	assert(fs.lstatSync(socket).isSocket());
