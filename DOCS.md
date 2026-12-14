@@ -203,8 +203,20 @@ This approach uses Babel and compiles `import` and `export` to no-ops,
 making everything a global.
 
 When doing this, use `<script es3 src="script.tsx"></script>` for each module
-you use, dependencies first. Unlike `<JS>`, there will be no bundling. We'll
-scan for `<script es3>` and compile each source file to a `.js` file.
+you use, dependencies first. Unlike `<JS>`, there is no bundling by default.
+We'll scan for `<script es3>` and compile each source file to a `.js` file.
+
+To opt into bundling, put `// @bundle` after the import, on the same line:
+
+```ts
+import { toID } from "./utils"; // @bundle
+import "./data.js"; // @bundle
+import { Config } from "./config";
+
+const id = toID(Config.name);
+```
+
+(This bundling is not recursive.)
 
 This Babel configuration is designed to target ancient browsers while
 still letting you write code that looks modern. If you don't care about

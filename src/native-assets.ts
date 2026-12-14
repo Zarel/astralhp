@@ -2,7 +2,7 @@ import MagicString from "magic-string";
 import path from "node:path";
 import type * as vite from "vite";
 import { type AstroNode, AstroTemplate } from "./astro-template.js";
-import { compileES3Body } from "./es3-compiler.js";
+import { compileES3 } from "./es3-compiler.js";
 import { escapeScriptText } from "./inline-assets.js";
 import { isPathInside } from "./utils.js";
 import type { Webroot } from "./webroot.js";
@@ -77,7 +77,10 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 						throw new Error(id + ": ES3 scripts are classic scripts");
 					}
 					if (!src && mode === "es3") {
-						const js = escapeScriptText(await compileES3Body(body, id));
+						const compiled = await compileES3(id + ".tsx", body, inputs => {
+							for (const input of inputs) this.addWatchFile(input);
+						});
+						const js = escapeScriptText(compiled.code);
 						output.appendLeft(offset(open.name.end), ` is:inline set:html={${JSON.stringify(js)}}`);
 						if (body) output.remove(end, offset(node.closingElement.start));
 						continue;

@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const net = require("node:net");
 const test = require("node:test");
+const { originalPositionFor, TraceMap } = require("@jridgewell/trace-mapping");
 const { build, dev, Webroot } = require("astralhp");
 const { assetReferences } = require("../dist/asset-references.js");
 const { DevWebroot } = require("../dist/webroot.js");
@@ -142,6 +143,67 @@ export const prerender = true;
 	assert(fs.readFileSync(path.join(site.dist, "about.html"), "utf8").includes(`src="${scriptURL(site, "static")}"`));
 });
 
+test("ES3 bundles only explicitly marked direct imports, in order, with a combined source map", async t => {
+	const site = fixture(t);
+	const root = site.config.webroot;
+	const scripts = path.join(root, "scripts");
+	fs.writeFileSync(
+		path.join(root, "index.astro"), `
+<script es3 src="scripts/app.ts"></script>
+<script es3 src="scripts/manifest.ts"></script>
+<script es3>
+import "./scripts/legacy"; // @bundle
+const inline: number = value + 1;
+</script>`,
+	);
+	fs.writeFileSync(
+		path.join(scripts, "helper.js"), `import "./nested"; // @bundle
+export const helper = () => value + 1;`,
+	);
+	const imports = `import { value } from "./legacy"; // @bundle
+import "./global-only";
+import "./also-global";
+// @bundle
+import "./block"; /* @bundle */
+import {
+	helper
+} from "./helper.js"; // @bundle`;
+	fs.writeFileSync(path.join(scripts, "manifest.ts"), imports);
+	fs.writeFileSync(path.join(scripts, "app.ts"), imports + "\nconst answer: number = helper();");
+	await build(site);
+	const html = fs.readFileSync(path.join(site.dist, "index.html"), "utf8");
+	assert.match(html, /var value=1;\s*[^<]*var inline=value\+1;/);
+	assert.deepEqual(fs.readdirSync(path.join(site.dist, "scripts")).sort(), [
+		"app.js", "app.js.map", "manifest.js", "manifest.js.map",
+	]);
+	for (const name of ["app", "manifest"]) {
+		const file = path.join(site.dist, "scripts", name + ".js");
+		const code = fs.readFileSync(file, "utf8");
+		assert(html.includes(scriptURL(site, name)));
+		assert.match(code, /var value=1;[\s\S]*var helper=function/);
+		assert.equal(code.match(/sourceMappingURL=/g).length, 1);
+		const map = JSON.parse(fs.readFileSync(file + ".map", "utf8"));
+		const files = ["legacy.ts", "helper.js"];
+		if (name === "app") files.push("app.ts");
+		assert.equal(map.file, name + ".js");
+		assert.deepEqual(map.sources.map(source => path.basename(source)), files);
+		assert.deepEqual(map.sourcesContent, files.map(source => fs.readFileSync(path.join(scripts, source), "utf8")));
+		if (name === "app") {
+			const before = code.slice(0, code.indexOf("answer")).split("\n");
+			const pos = originalPositionFor(new TraceMap(map), { line: before.length, column: before.at(-1).length });
+			assert.equal(path.basename(pos.source), "app.ts");
+			assert.equal(pos.line, imports.split("\n").length + 1);
+		}
+	}
+});
+
+test("a missing marked ES3 import fails the build", async t => {
+	const site = fixture(t);
+	fs.writeFileSync(path.join(site.config.webroot, "index.astro"), '<script es3 src="scripts/legacy.ts"></script>');
+	fs.writeFileSync(path.join(site.config.webroot, "scripts/legacy.ts"), 'import "./missing"; // @bundle');
+	await assert.rejects(build(site), /missing\.ts/);
+});
+
 async function until(check) {
 	const deadline = Date.now() + 10000;
 	while (Date.now() < deadline) {
@@ -153,16 +215,24 @@ async function until(check) {
 
 test("development compiles and watches ES3 references without compiling unrelated TypeScript", async t => {
 	const site = fixture(t, DevWebroot);
+	const shared = fixture(t);
+	const dependency = path.join(shared.config.webroot, "scripts/legacy.ts");
+	const relative = path.relative(path.join(site.config.webroot, "scripts"), dependency);
 	fs.writeFileSync(path.join(site.config.webroot, "unused.ts"), "THIS IS NOT VALID TYPESCRIPT");
 	fs.writeFileSync(path.join(site.config.webroot, "scripts/plain.js"), "var plain = 1;");
 	const production = path.join(site.caches, "dist/scripts");
 	fs.mkdirSync(production, { recursive: true });
 	fs.writeFileSync(path.join(production, "plain.js"), "var plain = 0;");
 	const page = path.join(site.config.webroot, "index.astro");
+	const inline = path.join(site.config.webroot, "scripts/inline.ts");
+	fs.writeFileSync(inline, "const inline = 10;");
 	fs.writeFileSync(
 		page, `---
 import { ES3 } from "astralhp/components";
 ---
+<script es3>
+import "./scripts/inline"; // @bundle
+</script>
 <ES3 src="scripts/legacy.ts" /><ES3 src="scripts/plain.js" />`,
 	);
 	const reservation = net.createServer();
@@ -176,6 +246,9 @@ import { ES3 } from "astralhp/components";
 		assert.equal(response.status, 200);
 		const html = await response.text();
 		assert(html.includes(`src="${scriptURL(site, "legacy")}"`));
+		assert.match(html, /var inline=10/);
+		fs.writeFileSync(inline, "const inline = 11;");
+		await until(async () => (await (await fetch(base)).text()).includes("var inline=11"));
 		const plainHash = createHash("sha256").update("var plain = 1;").digest("hex").slice(0, 16);
 		assert(html.includes(`src="/scripts/plain.js?v=${plainHash}"`));
 		const originalURL = scriptURL(site, "legacy");
@@ -187,6 +260,13 @@ import { ES3 } from "astralhp/components";
 		await until(async () => (await (await fetch(base)).text()).includes(`src="${scriptURL(site, "legacy")}"`));
 		assert.notEqual(scriptURL(site, "legacy"), originalURL);
 		assert.match(await (await fetch(`${base}/scripts/legacy.js`)).text(), /var value=42/);
+		fs.writeFileSync(path.join(site.config.webroot, "scripts/legacy.ts"), `import "${relative}"; // @bundle`);
+		await until(() => /var value=1;/.test(fs.readFileSync(output, "utf8")));
+		const bundledURL = scriptURL(site, "legacy");
+		fs.writeFileSync(dependency, "const value: number = 99;");
+		await until(() => /var value=99;/.test(fs.readFileSync(output, "utf8")));
+		assert.notEqual(scriptURL(site, "legacy"), bundledURL);
+		await until(async () => (await (await fetch(base)).text()).includes(`src="${scriptURL(site, "legacy")}"`));
 		fs.writeFileSync(page, "No legacy scripts");
 		await until(async () => (await (await fetch(base)).text()).includes("No legacy scripts") && !fs.existsSync(output));
 	} finally {

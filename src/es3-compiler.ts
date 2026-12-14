@@ -1,12 +1,13 @@
 import * as babel from "@babel/core";
+import { encodedMap, FlattenMap, type Section } from "@jridgewell/trace-mapping";
 import fs from "node:fs";
 import path from "node:path";
 import { isPathInside, relativePosixPath } from "./utils.js";
-import type { Webroot } from "./webroot.js";
 
 const ASTRALHP_ROOT = path.resolve(import.meta.dirname, "..");
 
 const ES3_BABEL_OPTIONS: babel.TransformOptions = {
+	cwd: ASTRALHP_ROOT,
 	babelrc: false,
 	configFile: false,
 	plugins: [
@@ -46,7 +47,6 @@ const ES3_BABEL_OPTIONS: babel.TransformOptions = {
 	compact: true,
 	comments: false,
 	retainLines: true,
-	sourceMaps: true,
 };
 
 export function isES3Source(filename: string): boolean {
@@ -80,13 +80,8 @@ export interface CompiledES3Script {
 export function writeCompiledES3Script(
 	source: string,
 	output: string,
-	result: CompiledES3Script | null,
+	result: CompiledES3Script,
 ): void {
-	if (!result) {
-		fs.rmSync(output, { force: true });
-		fs.rmSync(`${output}.map`, { force: true });
-		return;
-	}
 	fs.mkdirSync(path.dirname(output), { recursive: true });
 
 	if (result.map) {
@@ -99,33 +94,56 @@ export function writeCompiledES3Script(
 	fs.chmodSync(output, fs.statSync(source).mode);
 }
 
-export async function compileES3Body(code: string, filename: string): Promise<string> {
-	const result = await babel.transformAsync(code, {
-		...ES3_BABEL_OPTIONS,
-		cwd: ASTRALHP_ROOT,
-		filename: filename + ".tsx",
-		sourceMaps: false,
-	});
-	return result?.code ?? "";
+/** Only direct imports marked on their closing line contribute code. */
+function bundleInputs(filename: string, code: string): string[] {
+	if (!code.includes("@bundle")) return [filename];
+	const ast = babel.parseSync(code, { ...ES3_BABEL_OPTIONS, filename });
+	if (!ast) return [filename];
+
+	const inputs: string[] = [];
+	for (const node of ast.program.body) {
+		if (node.type !== "ImportDeclaration") continue;
+		const comment = node.trailingComments?.[0];
+		if (comment?.type !== "CommentLine" || comment.value.trim() !== "@bundle") continue;
+		if (comment.loc?.start.line !== node.loc?.end.line) continue;
+		const file = path.join(path.dirname(filename), node.source.value);
+		inputs.push(path.extname(file) ? file : file + ".ts");
+	}
+	// An import-only manifest needs no code or source map of its own.
+	if (!inputs.length || ast.program.body.some(node => node.type !== "ImportDeclaration")) inputs.push(filename);
+	return inputs;
 }
 
-export async function prepareES3Script(
-	webroot: Webroot,
-	source: string,
-	dist: string = webroot.dist,
-): Promise<CompiledES3Script | null> {
-	const output = es3OutputPath(webroot.config.webroot, dist, source);
-
-	const result = await babel.transformFileAsync(source, {
-		...ES3_BABEL_OPTIONS,
-		cwd: ASTRALHP_ROOT,
-		sourceFileName: relativePosixPath(path.dirname(output), source),
-	});
-	if (result?.code === null || result?.code === undefined) return null;
-	let code = result.code;
-	if (result.map) {
-		result.map.file = path.basename(output);
-		if (!code.includes("sourceMappingURL=")) code += sourceMapComment(output);
+export async function compileES3(
+	filename: string,
+	code: string,
+	watchDependencies: (dependencies: string[]) => void,
+	output?: string,
+): Promise<CompiledES3Script> {
+	const inputs = bundleInputs(filename, code);
+	// Register even missing or invalid inputs so a later edit can repair the bundle.
+	watchDependencies(inputs.filter(input => input !== filename));
+	const parts: string[] = [];
+	const sections: Section[] = [];
+	let line = 0;
+	for (const input of inputs) {
+		const source = input === filename ? code : fs.readFileSync(input, "utf8");
+		const result = await babel.transformAsync(source, {
+			...ES3_BABEL_OPTIONS,
+			filename: input,
+			sourceMaps: !!output,
+			sourceFileName: output && relativePosixPath(path.dirname(output), input),
+		});
+		if (typeof result?.code !== "string") throw new Error(`No compiled script produced for ${input}`);
+		parts.push(result.code);
+		if (result.map) {
+			sections.push({ offset: { line, column: 0 }, map: result.map as Section["map"] });
+		}
+		if (output && inputs.length > 1) line += result.code.split("\n").length;
 	}
-	return { code, ...(result.map ? { map: JSON.stringify(result.map) } : {}) };
+	const compiled = parts.join("\n");
+	if (!output || !sections.length) return { code: compiled };
+	const map = sections.length === 1 ? sections[0]!.map : encodedMap(new FlattenMap({ version: 3, sections }));
+	map.file = path.basename(output);
+	return { code: compiled + sourceMapComment(output), map: JSON.stringify(map) };
 }

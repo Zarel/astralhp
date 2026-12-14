@@ -81,6 +81,7 @@
 		"@babel/plugin-transform-strict-mode": "^7.29.7",
 		"@babel/plugin-transform-template-literals": "^7.29.7",
 		"@babel/plugin-transform-typescript": "^7.29.9",
+		"@jridgewell/trace-mapping": "^0.3.31",
 		"@types/pg": "^8.23.1",
 		"astro": "^7.4.12",
 		"babel-plugin-remove-import-export": "^1.1.1",
