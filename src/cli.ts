@@ -1,23 +1,25 @@
 import path from "node:path";
+import { parseArgs } from "node:util";
 
 import { build, buildAll, dev } from "./astro-process.js";
+import { managedProject } from "./config-loader.js";
 import { init } from "./init.js";
 import { RemoteManager, serve } from "./manager.js";
 import { Webroot } from "./webroot.js";
 
 function usage() {
 	return "Usage:\n" +
-		" ([dir] is always optional)\n" +
-		" astralhp               Show any detected AstralHP webroots.\n" +
-		" astralhp init [dir]    Create a new AstralHP webroot and project.\n" +
-		" astralhp dev [dir]     Start a development server.\n" +
-		" astralhp build [dir]   Build for production.\n" +
-		" astralhp serve [dir]   Start a prod server.\n" +
-		" astralhp start [dir]   Start a prod server in the background.\n" +
-		" astralhp reload [dir]  Reload the prod server.\n" +
-		" astralhp stop [dir]    Stop the prod server.\n" +
-		" astralhp status [dir]  Show the status of any running prod servers.\n" +
-		" astralhp help          Show this help.";
+		" ([dir] is always optional, -b/--build will build first)\n" +
+		" astralhp                    Show any detected AstralHP webroots.\n" +
+		" astralhp init [dir]         Create a new AstralHP webroot and project.\n" +
+		" astralhp dev [dir]          Start a development server.\n" +
+		" astralhp build [dir]        Build for production.\n" +
+		" astralhp serve [dir]        Start a prod server.\n" +
+		" astralhp start [-b] [dir]   Start a prod server in the background.\n" +
+		" astralhp reload [-b] [dir]  Reload a running prod server.\n" +
+		" astralhp stop [dir]         Stop the prod server.\n" +
+		" astralhp status [dir]       Show the status of any running prod servers.\n" +
+		" astralhp help               Show this help.";
 }
 
 const COMMANDS = new Set(["init", "dev", "build", "serve", "start", "reload", "stop", "status", "ps"]);
@@ -29,8 +31,16 @@ function printManagers(managers: RemoteManager[]) {
 	}
 }
 
+async function buildProject(directory?: string) {
+	const project = await managedProject(directory);
+	const webroots = project.configs.map(Webroot.fromLoadedConfig);
+	if (webroots.length === 1) await build(webroots[0]!);
+	else await buildAll(webroots);
+	return project;
+}
+
 async function main(argv: string[]) {
-	const [command, directory, ...extra] = argv;
+	const [command, ...args] = argv;
 	if (!command) {
 		const webroots = await Webroot.search();
 		if (!webroots.length) {
@@ -49,9 +59,16 @@ async function main(argv: string[]) {
 		console.log(usage());
 		return;
 	}
-	if (extra.length || !COMMANDS.has(command)) {
+	const { values, positionals } = parseArgs({
+		args,
+		options: command === "start" || command === "reload" ? { build: { type: "boolean", short: "b" } } : {},
+		allowPositionals: true,
+	});
+	if (positionals.length > 1 || !COMMANDS.has(command)) {
 		throw new Error(usage());
 	}
+	const [directory] = positionals;
+	const project = values.build ? await buildProject(directory) : undefined;
 	if (command === "init") {
 		await init(directory);
 		return;
@@ -87,11 +104,11 @@ async function main(argv: string[]) {
 			break;
 		}
 		case "start":
-			console.log(await serve(directory, true));
+			console.log(await RemoteManager.startBackground(project ?? await managedProject(directory)));
 			break;
 		case "reload":
 		case "stop":
-			console.log(await RemoteManager.control(command, directory));
+			console.log(await RemoteManager.control(command, project?.projectDir ?? directory));
 			break;
 	}
 }

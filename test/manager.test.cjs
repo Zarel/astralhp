@@ -88,6 +88,38 @@ test("background commands wait for readiness and recover from a failed reload", 
 	await assert.rejects(run("reload"), /not running/);
 });
 
+test("start and reload build first even when the server is stopped", async t => {
+	const { project, run, entry, url } = await fixture(t);
+	const source = path.join(project, "www/live.astro.js");
+	const writePage = version =>
+		fs.writeFileSync(
+			source, `export const prerender = false;
+export function GET() { return new Response("${version} " + process.pid); }`,
+		);
+	const readPage = async () => (await fetch(url)).text();
+	writePage("offline");
+	await assert.rejects(run("reload", "-b"), /not running/);
+	assert(fs.existsSync(entry));
+	assert.match((await run("ps")).stdout, /No AstralHP managers/);
+
+	writePage("first");
+	await run("start", "--build", "www");
+	const first = await readPage();
+	assert.match(first, /^first \d+$/);
+	fs.writeFileSync(source, "export const = ;");
+	await assert.rejects(run("reload", "-b"));
+	assert.equal(await readPage(), first);
+
+	writePage("second");
+	await run("reload", ".", "--build");
+	assert.match(await readPage(), /^second \d+$/);
+	await assert.rejects(run("stop", "-b"), /Unknown option/);
+	await run("stop");
+	fs.writeFileSync(source, "export const = ;");
+	await assert.rejects(run("start", "-b"));
+	assert.match((await run("ps")).stdout, /No AstralHP managers/);
+});
+
 test("reload resizes the worker pool without replacing the manager", async t => {
 	const { project, run, entry, url } = await fixture(t);
 	const configure = workers =>

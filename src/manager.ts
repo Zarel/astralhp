@@ -317,9 +317,8 @@ class ServerManager {
 	}
 }
 
-export async function serve(webroot?: string, background = false): Promise<string> {
-	const project = await managedProject(webroot);
-	return background ? RemoteManager.startBackground(project) : new ServerManager(project).listen();
+export async function serve(webroot?: string): Promise<string> {
+	return new ServerManager(await managedProject(webroot)).listen();
 }
 
 if (import.meta.main) {
