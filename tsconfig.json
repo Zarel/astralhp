@@ -5,6 +5,9 @@
 		"target": "ES2024",
 		"module": "ESNext",
 		"moduleResolution": "Bundler",
+		"paths": {
+			"astralhp/components": ["./src/components/index.ts"]
+		},
 		"allowImportingTsExtensions": true,
 		"declaration": true,
 		"erasableSyntaxOnly": true,
@@ -17,5 +20,11 @@
 		"skipLibCheck": true,
 		"types": ["node"]
 	},
+	"contentMappers": [
+		{
+			"package": "@astrojs/ts-content-mapper",
+			"extensions": [".astro"]
+		}
+	],
 	"include": ["src/**/*", "example/**/*"]
 }

@@ -20,7 +20,7 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 					![site.projectDir, site.config.webroot].some(root => isPathInside(root, id))
 				) return;
 
-				const { frontmatter, elements, offset } = new AstroTemplate(code);
+				const { frontmatter, elements } = new AstroTemplate(code);
 				const output = new MagicString(code);
 				let namespace = "AstralHPAssets";
 				while (code.includes(namespace)) namespace += "_";
@@ -28,8 +28,8 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 				function useComponent(node: AstroNode, name: "CSS" | "JS" | "ES3" | "CachebustScript", props = "") {
 					const open = node.openingElement;
 					needsImport = true;
-					output.overwrite(offset(open.name.start), offset(open.name.end), namespace + "." + name);
-					output.overwrite(offset(open.end) - (open.selfClosing ? 2 : 1), offset(node.end), props + " />");
+					output.overwrite(open.name.start, open.name.end, namespace + "." + name);
+					output.overwrite(open.end - (open.selfClosing ? 2 : 1), node.end, props + " />");
 				}
 				for (const node of elements) {
 					const open = node.openingElement;
@@ -38,8 +38,7 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 					const attrs: AstroNode[] = open.attributes;
 					const attr = (name: string) => attrs.find(a => a.name?.name === name);
 					const src = attr("src");
-					const end = offset(open.end);
-					const body = node.closingElement ? code.slice(end, offset(node.closingElement.start)) : "";
+					const body = node.closingElement ? code.slice(open.end, node.closingElement.start) : "";
 					if (tag === "style") {
 						if (!src) continue;
 						if (body.trim()) throw new Error(id + ": a style cannot have both src and a body");
@@ -53,9 +52,9 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 					if (!marker) continue;
 					const mode = marker.name.name.toLowerCase();
 					if (modes.length > 1 || marker.value) throw new Error(id + ": use a single boolean script mode");
-					output.remove(offset(marker.start), offset(marker.end));
+					output.remove(marker.start, marker.end);
 					if (mode === "raw") {
-						if (!attr("is:inline")) output.appendLeft(offset(open.name.end), " is:inline");
+						if (!attr("is:inline")) output.appendLeft(open.name.end, " is:inline");
 						continue;
 					}
 					const type = attr("type");
@@ -81,8 +80,8 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 							for (const input of inputs) this.addWatchFile(input);
 						});
 						const js = escapeScriptText(compiled.code);
-						output.appendLeft(offset(open.name.end), ` is:inline set:html={${JSON.stringify(js)}}`);
-						if (body) output.remove(end, offset(node.closingElement.start));
+						output.appendLeft(open.name.end, ` is:inline set:html={${JSON.stringify(js)}}`);
+						if (body) output.remove(open.end, node.closingElement.start);
 						continue;
 					}
 					const props = src ? "" : ` inline __astralhpBody={${JSON.stringify(body)}}`;
@@ -91,7 +90,7 @@ export function nativeAssetsPlugin(site: Webroot): vite.Plugin {
 				if (!output.hasChanged()) return;
 				if (needsImport) {
 					const statement = `import * as ${namespace} from "astralhp/components";\n`;
-					if (frontmatter?.end) output.appendLeft(code.indexOf("\n", offset(frontmatter.start)) + 1, statement);
+					if (frontmatter?.end) output.appendLeft(code.indexOf("\n", frontmatter.start) + 1, statement);
 					else output.prepend(`---\n${statement}---\n`);
 				}
 				return { code: output.toString(), map: output.generateMap({ hires: true, source: id }) };

@@ -1,7 +1,0 @@
-{
-	"extends": "astro/tsconfigs/strict",
-	"compilerOptions": {
-		"types": ["node"]
-	},
-	"include": ["src/components/**/*.astro", "src/components/**/*.d.ts"]
-}

@@ -28,7 +28,7 @@ export function assetReferences(
 	kind: "ES3" | "JS" | "CSS" | "CachebustScript" = "ES3",
 ): AssetReferences {
 	if (!code.includes(kind)) return { assets: [], sources: [] };
-	const { frontmatter, elements, offset } = new AstroTemplate(code);
+	const { frontmatter, elements } = new AstroTemplate(code);
 	const names = new Set<string>();
 	const namespaces = new Set<string>();
 	for (const node of frontmatter?.program.body ?? []) {
@@ -63,9 +63,9 @@ export function assetReferences(
 			if (typeof value !== "string") fail("invalid inline script body");
 			assets.push({
 				source: filename + ".script-" + assets.length + ".ts?astralhp-inline",
-				start: offset(body.start),
-				end: offset(body.end),
-				insert: offset(node.name.end),
+				start: body.start,
+				end: body.end,
+				insert: node.name.end,
 				pathname: "",
 				mayInline: true,
 				body: value,
@@ -117,9 +117,9 @@ export function assetReferences(
 		}
 		assets.push({
 			source: target!,
-			start: offset(src!.value.start),
-			end: offset(src!.value.end),
-			insert: offset(node.name.end),
+			start: src!.value.start,
+			end: src!.value.end,
+			insert: node.name.end,
 			pathname: external ? source : url.pathname,
 			...(mapping ? { mapping } : {}),
 			mayInline,
