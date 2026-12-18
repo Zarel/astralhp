@@ -883,7 +883,7 @@ test("generates Apache rules in built, static, proxy order", () => {
 		/^RequestHeader set X-AstralHP-Document-Root "expr=%\{DOCUMENT_ROOT\}" env=ASTRALHP_PROXY$/m,
 	);
 	assert.match(block, /^DirectoryCheckHandler On$/m);
-	assert.match(block, /^RequestHeader unset X-Forwarded-For env=ASTRALHP_PROXY$/m);
+	assert.doesNotMatch(block, /X-Forwarded-For/i);
 	assert.match(block, /^RequestHeader unset X-Forwarded-Host env=ASTRALHP_PROXY$/m);
 	assert.match(block, /^RequestHeader set X-Forwarded-Proto "expr=%\{REQUEST_SCHEME\}" env=ASTRALHP_PROXY$/m);
 	assert.match(block, /%\{REQUEST_URI\}" \[E=ASTRALHP_PROXY:1,P,END,NE,NS\]$/m);

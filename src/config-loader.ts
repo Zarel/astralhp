@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Adapter, Config, WebrootConfig } from "./config.d.ts";
+import { TrustedProxies } from "./trusted-proxies.js";
 import { ancestorDirectories, canonicalPath, isPathInside } from "./utils.js";
 
 const CONFIG_FILENAMES = ["astralhp.mts", ".astralhp.mts"] as const;
@@ -13,6 +14,7 @@ export function withWebrootDefaults(config: WebrootConfig): Required<WebrootConf
 	return {
 		webroot: config.webroot ?? ".",
 		adapter: config.adapter ?? "apache-static",
+		trustedProxies: config.trustedProxies ?? [],
 		port: config.port ?? 4321,
 		workers: config.workers ?? 1,
 		prerender: config.prerender ?? true,
@@ -95,6 +97,12 @@ export function validateConfig(value: any, filename: string): Config {
 		throw new Error(
 			'AstralHP configuration option adapter must be "node", "apache-proxy", "apache-cgi", or "apache-static"',
 		);
+	}
+	if (value.trustedProxies !== undefined) {
+		if (!Array.isArray(value.trustedProxies)) {
+			throw new Error("AstralHP configuration option trustedProxies must be an array");
+		}
+		new TrustedProxies(value.trustedProxies);
 	}
 	const { workers } = value;
 	if (workers !== undefined && workers !== "auto" && (!Number.isSafeInteger(workers) || workers < 1)) {

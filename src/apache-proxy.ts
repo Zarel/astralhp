@@ -3,18 +3,20 @@ import { createRequestFromNodeRequest, getAbortControllerCleanup, writeResponse 
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isIP } from "node:net";
 import path from "node:path";
+import { TrustedProxies } from "./trusted-proxies.js";
 import type { Webroot } from "./webroot.js";
 
 export class ApacheProxy {
 	private static readonly requestURL = new AsyncLocalStorage<string>();
 	readonly app: ReturnType<typeof createApp>;
 	readonly webroot: Webroot;
+	private readonly trustedProxies: TrustedProxies;
 
 	constructor(app: ReturnType<typeof createApp>, webroot: Webroot) {
 		this.app = app;
 		this.webroot = webroot;
+		this.trustedProxies = new TrustedProxies(webroot.config.trustedProxies);
 	}
 
 	static logUnhandledRejection(reason: unknown): void {
@@ -56,9 +58,8 @@ export class ApacheProxy {
 		let clientAddress = req.socket.remoteAddress;
 		const forwardedFor = req.headers["x-forwarded-for"];
 		if (fromApache && typeof forwardedFor === "string") {
-			// mod_proxy_http appends the address Apache saw after any existing entries.
-			const address = forwardedFor.split(",").at(-1)!.trim();
-			if (isIP(address)) clientAddress = address;
+			clientAddress = this.trustedProxies.clientAddress(forwardedFor) ?? clientAddress;
+			req.headers["x-forwarded-for"] = clientAddress;
 		}
 		let origin: string | null = null;
 		if (fromApache && req.headers["x-forwarded-proto"] !== undefined) {

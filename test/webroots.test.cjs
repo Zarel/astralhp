@@ -9,6 +9,7 @@ const { spawnSync } = require("node:child_process");
 const test = require("node:test");
 const { Webroot, build, dev, start } = require("astralhp");
 const { validateConfig } = require("../dist/config-loader.js");
+const { TrustedProxies } = require("../dist/trusted-proxies.js");
 
 const cli = path.resolve(__dirname, "../astralhp");
 
@@ -476,8 +477,32 @@ test("rejects duplicate webroots within an array and across configs", async t =>
 	await assert.rejects(Webroot.search(project), /configured by both/);
 });
 
+test("trustedProxies accepts only IPs, CIDRs, and the Cloudflare preset", () => {
+	for (const value of [
+		"cloudflare", null, [true], [""], ["proxy.example"], ["::/129"], ["192.0.2.1/33"],
+		["192.0.2.1/"], ["192.0.2.1/8/0"], ["192.0.2.1/-1"], ["::1%eth0"],
+	]) {
+		assert.throws(() => validateConfig({ trustedProxies: value }, "config"), /trustedProxies/);
+	}
+	const chain = "203.0.113.5, 192.0.2.1, 104.22.72.97";
+	assert.equal(new TrustedProxies([]).clientAddress(chain), "104.22.72.97");
+	assert.equal(new TrustedProxies(["cloudflare"]).clientAddress(chain), "192.0.2.1");
+	const trusted = new TrustedProxies(["cloudflare", "192.0.2.1", "2001:db8::/48"]);
+	assert.equal(trusted.clientAddress(chain), "203.0.113.5");
+	assert.equal(trusted.clientAddress("203.0.113.5, 2606:4700::1, 2001:db8::2"), "203.0.113.5");
+	assert.equal(trusted.clientAddress("203.0.113.5, 192.0.2.2"), "192.0.2.2");
+	assert.equal(trusted.clientAddress("203.0.113.5, 104.28.0.1"), "104.28.0.1");
+	assert.equal(trusted.clientAddress("203.0.113.5, unknown, 192.0.2.1"), "192.0.2.1");
+	assert.equal(trusted.clientAddress("203.0.113.5, , 192.0.2.1"), "192.0.2.1");
+});
+
 test("Apache proxy preserves the public URL for dynamic pages and form origin checks", async t => {
-	const project = fixture(t, { webroot: ".", adapter: "apache-proxy", prerender: false });
+	const project = fixture(t, {
+		webroot: ".",
+		adapter: "apache-proxy",
+		prerender: false,
+		trustedProxies: ["cloudflare", "192.0.2.0/24"],
+	});
 	fs.writeFileSync(
 		path.join(project, "form.astro"), `---
 const value = Astro.request.method === "POST" ? (await Astro.request.formData()).get("value") : null;
@@ -486,6 +511,7 @@ return Response.json({ url: Astro.url.href, request: Astro.request.url, address:
 	);
 	const site = await Webroot.requireOne(project);
 	await build(site);
+	assert.doesNotMatch(fs.readFileSync(path.join(project, ".htaccess"), "utf8"), /unset X-Forwarded-For/);
 	const port = await freePort();
 	const worker = await start(site, { port });
 	t.after(() => worker.close());
@@ -515,7 +541,11 @@ return Response.json({ url: Astro.url.href, request: Astro.request.url, address:
 	assert.equal((await post("https://elsewhere.example")).status, 403);
 	const alias = await fetch(backend, { headers: { ...headers, "X-Forwarded-Host": "alias.example" } });
 	assert.equal((await alias.json()).url, "https://alias.example" + pathname);
-	for (const [header, address] of [["192.0.2.10, 2001:db8::2", "2001:db8::2"], ["unknown", "127.0.0.1"]]) {
+	for (const [header, address] of [
+		["192.0.2.10, 2001:db8::2", "2001:db8::2"],
+		["198.51.100.1, 203.0.113.5, 104.22.72.97, 192.0.2.10", "203.0.113.5"],
+		["unknown", "127.0.0.1"],
+	]) {
 		const response = await fetch(backend, { headers: { ...headers, "X-Forwarded-For": header } });
 		assert.equal((await response.json()).address, address);
 	}

@@ -58,6 +58,13 @@ export interface WebrootConfig {
 	 */
 	adapter?: Adapter;
 	/**
+	 * IPs to trust the `X-Forwarded-For` header from.
+	 * Can be IPv4/IPv6 addresses, CIDR ranges, or 'cloudflare'.
+	 * Defaults to only trusting localhost (on shared hosting, other accounts on
+	 * the same server could spoof IPs).
+	 */
+	trustedProxies?: readonly string[];
+	/**
 	 * Absolute path to the JavaScript interpreter (Bun or Node) for apache-cgi.
 	 * Must not contain whitespace. Defaults to finding bun on Apache's PATH.
 	 */
